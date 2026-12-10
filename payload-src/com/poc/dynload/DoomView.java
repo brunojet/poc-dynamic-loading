@@ -10,6 +10,7 @@ import android.graphics.RectF;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.View;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -19,13 +20,15 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /**
- * Superfície que roda o loop do Doom e desenha o framebuffer.
- * Controles de toque mínimos (demo) desenhados por cima.
+ * Idêntico ao DoomView da fase 1, com duas adições:
+ *  - implements GamePayload (contrato com o loader)
+ *  - getView() retornando a própria SurfaceView
  *
- * Nada aqui depende de "de onde veio a .so" nem "de onde veio o WAD" —
- * por isso ele é reaproveitado tal e qual nas fases 2 e 3.
+ * O WAD aqui vem dos assets do APK (fase 2). Se quiser o WAD também no
+ * payload, troque prepareWad() por uma extração do dir do payload.
  */
-public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Runnable {
+public class DoomView extends SurfaceView
+        implements SurfaceHolder.Callback, Runnable, GamePayload {
 
     private Thread thread;
     private volatile boolean running;
@@ -41,11 +44,11 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         super(c);
         getHolder().addCallback(this);
         setFocusable(true);
-        paint.setFilterBitmap(false); // pixelzão fiel ao original
+        paint.setFilterBitmap(false);
         Arrays.fill(pointerKey, -1);
     }
 
-    // ---------------- ciclo de vida da surface ----------------
+    @Override public View getView() { return this; }
 
     @Override public void surfaceCreated(SurfaceHolder h) {
         running = true;
@@ -66,8 +69,6 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
     }
 
-    // ---------------- WAD ----------------
-
     private String prepareWad() throws Exception {
         File out = new File(getContext().getFilesDir(), "doom1.wad");
         if (!out.exists()) {
@@ -80,8 +81,6 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
         return out.getAbsolutePath();
     }
-
-    // ---------------- loop ----------------
 
     @Override public void run() {
         try {
@@ -99,7 +98,7 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
 
         while (running) {
-            DoomNative.nativeTick(); // o doomgeneric faz o pacing (35 fps) via DG_SleepMs
+            DoomNative.nativeTick();
             if (fb != null) {
                 fb.rewind();
                 frame.copyPixelsFromBuffer(fb);
@@ -114,7 +113,6 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         }
     }
 
-    /** destino 4:3 centralizado (letterbox). */
     private void computeDst(int w, int h) {
         float tgt = 4f / 3f;
         int dw = w, dh = (int) (w / tgt);
@@ -123,8 +121,7 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
         dst.set(x, y, x + dw, y + dh);
     }
 
-    // ---------------- controles de toque (demo) ----------------
-
+    // ---- controles de toque (demo) ----
     private final RectF rUp = new RectF(), rDown = new RectF(), rLeft = new RectF(), rRight = new RectF(),
             rFire = new RectF(), rUse = new RectF(), rEnter = new RectF(), rEsc = new RectF();
     private final Paint cp = new Paint();
@@ -132,17 +129,14 @@ public class DoomView extends SurfaceView implements SurfaceHolder.Callback, Run
 
     private void layoutControls(int w, int h) {
         float u = Math.min(w, h) / 8f;
-        // d-pad (esquerda)
         float bx = u * 0.6f, by = h - u * 3.4f;
         rUp.set(bx + u, by, bx + 2 * u, by + u);
         rDown.set(bx + u, by + 2 * u, bx + 2 * u, by + 3 * u);
         rLeft.set(bx, by + u, bx + u, by + 2 * u);
         rRight.set(bx + 2 * u, by + u, bx + 3 * u, by + 2 * u);
-        // fire / use (direita)
         float fx = w - u * 3.4f, fy = h - u * 2.8f;
         rFire.set(fx, fy, fx + 1.6f * u, fy + 1.6f * u);
         rUse.set(fx + 1.8f * u, fy + 0.3f * u, fx + 3.0f * u, fy + 1.5f * u);
-        // menu (topo direito) — pra passar da tela inicial / sair de menus
         rEnter.set(w - 2.2f * u, 0.3f * u, w - 1.2f * u, 1.1f * u);
         rEsc.set(w - 1.1f * u, 0.3f * u, w - 0.3f * u, 1.1f * u);
         cp.setTextSize(u * 0.32f);
