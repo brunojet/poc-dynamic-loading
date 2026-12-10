@@ -1,0 +1,4 @@
+// Ajuste a versão do AGP conforme o seu Android Studio (8.6.0 é um alvo seguro p/ 2026).
+plugins {
+    id 'com.android.application' version '8.6.0' apply false
+}

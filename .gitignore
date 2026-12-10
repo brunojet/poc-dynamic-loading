@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.cxx/
+
+# Artefatos grandes / não redistribuíveis aqui:
+app/src/main/cpp/doomgeneric/
+app/src/main/assets/doom1.wad

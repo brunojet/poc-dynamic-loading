@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.poc.dynload'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.poc.dynload"
+        minSdk 26            // 26+ já libera InMemoryDexClassLoader p/ a fase 2
+        targetSdk 35
+        versionCode 1
+        versionName "1.0"
+
+        externalNativeBuild {
+            cmake {
+                // doom é C puro, não precisa de STL C++
+                arguments "-DANDROID_STL=none"
+            }
+        }
+        ndk {
+            // S26+ (arm64), emulador no Windows (x86_64), e o alvo 32-bit (v7a)
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+}
+
+dependencies {
+}

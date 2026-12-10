@@ -1,0 +1,108 @@
+// Camada de plataforma do doomgeneric para Android + ponte JNI.
+// Implementa os callbacks DG_* e expõe os métodos nativos de DoomNative.java.
+
+#include <jni.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <time.h>
+#include <android/log.h>
+
+#include "doomgeneric/doomgeneric.h"
+
+#define LOG(...) __android_log_print(ANDROID_LOG_INFO, "doomgeneric", __VA_ARGS__)
+
+#define RESX DOOMGENERIC_RESX
+#define RESY DOOMGENERIC_RESY
+
+// Buffer de saída já no formato que o Bitmap ARGB_8888 espera (bytes R,G,B,A).
+static uint32_t *s_staging = NULL;
+
+// Fila simples de teclas (produtor: UI thread / consumidor: loop do jogo).
+#define KQ 64
+static volatile struct { int pressed; unsigned char key; } s_kq[KQ];
+static volatile int s_khead = 0, s_ktail = 0;
+
+static uint64_t now_ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t) t.tv_sec * 1000ull + t.tv_nsec / 1000000ull;
+}
+static uint64_t s_start = 0;
+
+// ------------------- callbacks exigidos pelo doomgeneric -------------------
+
+void DG_Init(void) {
+    if (!s_staging) s_staging = (uint32_t *) malloc((size_t) RESX * RESY * 4);
+    s_start = now_ms();
+}
+
+void DG_DrawFrame(void) {
+    // DG_ScreenBuffer: pixel 0x00RRGGBB (little-endian: B,G,R,0 na memória).
+    // Bitmap ARGB_8888 quer R,G,B,A -> precisamos trocar canais e forçar alpha.
+    const uint32_t *s = DG_ScreenBuffer;
+    uint32_t *d = s_staging;
+    int n = RESX * RESY;
+    for (int i = 0; i < n; i++) {
+        uint32_t p = s[i];
+        uint32_t r = (p >> 16) & 0xff;
+        uint32_t g = (p >> 8) & 0xff;
+        uint32_t b = p & 0xff;
+        d[i] = r | (g << 8) | (b << 16) | (0xFFu << 24);
+    }
+}
+
+void DG_SleepMs(uint32_t ms) { usleep(ms * 1000u); }
+
+uint32_t DG_GetTicksMs(void) { return (uint32_t) (now_ms() - s_start); }
+
+int DG_GetKey(int *pressed, unsigned char *key) {
+    if (s_khead == s_ktail) return 0;
+    *pressed = s_kq[s_ktail].pressed;
+    *key = s_kq[s_ktail].key;
+    s_ktail = (s_ktail + 1) % KQ;
+    return 1;
+}
+
+void DG_SetWindowTitle(const char *title) { (void) title; }
+
+// ------------------------------- JNI -------------------------------
+
+JNIEXPORT void JNICALL
+Java_com_poc_dynload_DoomNative_nativeInit(JNIEnv *env, jclass clazz,
+                                           jstring jwad, jstring jwork) {
+    const char *wad = (*env)->GetStringUTFChars(env, jwad, NULL);
+    const char *work = (*env)->GetStringUTFChars(env, jwork, NULL);
+
+    // Doom grava default.cfg / savegames no CWD e usa $HOME — aponta p/ dir gravável.
+    chdir(work);
+    setenv("HOME", work, 1);
+
+    char *argv[] = {"doom", "-iwad", (char *) wad, NULL};
+    doomgeneric_Create(3, argv);
+
+    (*env)->ReleaseStringUTFChars(env, jwad, wad);
+    (*env)->ReleaseStringUTFChars(env, jwork, work);
+    LOG("doomgeneric_Create ok (%dx%d)", RESX, RESY);
+}
+
+JNIEXPORT void JNICALL
+Java_com_poc_dynload_DoomNative_nativeTick(JNIEnv *env, jclass clazz) {
+    doomgeneric_Tick();
+}
+
+JNIEXPORT jobject JNICALL
+Java_com_poc_dynload_DoomNative_nativeGetFrameBuffer(JNIEnv *env, jclass clazz) {
+    return (*env)->NewDirectByteBuffer(env, s_staging, (jlong) RESX * RESY * 4);
+}
+
+JNIEXPORT void JNICALL
+Java_com_poc_dynload_DoomNative_nativeKey(JNIEnv *env, jclass clazz,
+                                          jboolean down, jint key) {
+    int nh = (s_khead + 1) % KQ;
+    if (nh != s_ktail) {
+        s_kq[s_khead].pressed = down ? 1 : 0;
+        s_kq[s_khead].key = (unsigned char) key;
+        s_khead = nh;
+    }
+}
