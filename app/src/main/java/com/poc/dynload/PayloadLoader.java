@@ -53,24 +53,33 @@ public final class PayloadLoader {
         // 2) extrai
         unzip(zip, work);
 
-        // 3) escolhe a .so da ABI do aparelho e carrega
+        // 3) escolhe a .so da ABI e deixa no dir com o nome libdoomgeneric.so
         String abi = Build.SUPPORTED_ABIS[0];
-        File so = new File(work, "libdoomgeneric-" + abi + ".so");
-        if (!so.exists()) {
+        File soSrc = new File(work, "libdoomgeneric-" + abi + ".so");
+        if (!soSrc.exists()) {
             throw new IOException("Sem .so para a ABI " + abi
                     + " (SUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + ")");
         }
-        // .so NÃO carrega da memória: precisa de arquivo real em local executável.
-        // codeCacheDir costuma ter o contexto SELinux certo. Se o W^X barrar em
-        // device endurecido, o erro aqui É o resultado da PoC — guarde o logcat.
-        System.load(so.getAbsolutePath());
+        File soDst = new File(work, "libdoomgeneric.so");
+        soDst.delete();
+        soSrc.renameTo(soDst);
+        // De propósito NÃO carregamos a .so aqui. A lib e a classe DoomNative
+        // precisam estar no MESMO classloader, senão os métodos nativos não
+        // resolvem (UnsatisfiedLinkError). Então o dir vira librarySearchPath
+        // do DexClassLoader e o próprio payload faz System.loadLibrary. Em
+        // device endurecido (W^X) a carga pode ser barrada pelo SELinux — aí
+        // o erro É o resultado da PoC.
 
         // 4) carrega o dex (glue.jar) e instancia a View por reflexão
         File jar = new File(work, "glue.jar");
+        // Android 10+ recusa carregar um dex GRAVÁVEL (SecurityException:
+        // "Writable dex file ... is not allowed"). "Bypass" documentado e
+        // trivial: marcar como somente-leitura. A trava existe, mas não segura.
+        jar.setReadOnly();
         DexClassLoader dcl = new DexClassLoader(
                 jar.getAbsolutePath(),
                 work.getAbsolutePath(),   // optimizedDir (ignorado em ART recente)
-                null,
+                work.getAbsolutePath(),   // librarySearchPath: acha libdoomgeneric.so
                 ctx.getClassLoader());    // pai = app, pra achar android.* e GamePayload
 
         Class<?> cls = dcl.loadClass("com.poc.dynload.DoomView");

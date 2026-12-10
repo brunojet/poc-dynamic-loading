@@ -12,7 +12,13 @@ import java.nio.ByteBuffer;
  */
 final class DoomNative {
 
-    // .so já carregada pelo loader; nada a fazer aqui.
+    static {
+        // Carregada pelo PRÓPRIO classloader do payload (o DexClassLoader
+        // recebeu o dir da lib como librarySearchPath). Precisa ser aqui,
+        // e não no loader do app, senão os métodos nativos não resolvem
+        // (lib e classe em classloaders diferentes -> UnsatisfiedLinkError).
+        System.loadLibrary("doomgeneric");
+    }
 
     static final int RESX = 640, RESY = 400;
 

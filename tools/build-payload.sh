@@ -19,7 +19,7 @@ IV="0f0e0d0c0b0a09080706050403020100"
 rm -rf out && mkdir -p out/classes app/src/main/assets
 
 echo "[1/6] compilando o glue (GamePayload no classpath, mas fora do dex)"
-javac -source 17 -target 17 \
+javac -source 17 -target 17 -encoding UTF-8 \
   -cp "$PLATFORM:$APP_CLASSES" \
   -d out/classes \
   payload-src/com/poc/dynload/DoomNative.java \
