@@ -7,14 +7,17 @@ set(DG ${CMAKE_SOURCE_DIR}/doomgeneric)
 
 file(GLOB DG_SRC ${DG}/*.c)
 
-# Remove os "mains" de plataforma que o repo traz (doomgeneric_sdl.c,
-# doomgeneric_xlib.c, doomgeneric_allegro.c, ...). Nós fornecemos a nossa
-# camada DG_* + JNI em doomgeneric_android.c.
-list(FILTER DG_SRC EXCLUDE REGEX ".*/doomgeneric_[a-z]+\\.c$")
+# Remove:
+#  - os "mains" de plataforma (doomgeneric_sdl.c, _xlib.c, _allegro.c, ...)
+#  - os backends de áudio SDL (i_sdlsound.c, i_sdlmusic.c) -> precisam de SDL.h
+#  - os backends de áudio Allegro (i_allegrosound.c, i_allegromusic.c) -> dup. de DG_sound_module
+# Nós fornecemos a camada DG_* + JNI (doomgeneric_android.c) e som mudo (i_dummysound.c).
+list(FILTER DG_SRC EXCLUDE REGEX ".*/(doomgeneric_[a-z]+|i_sdl[a-z]*|i_allegro[a-z]*)\\.c$")
 
 add_library(doomgeneric SHARED
     ${DG_SRC}
-    ${CMAKE_SOURCE_DIR}/doomgeneric_android.c)
+    ${CMAKE_SOURCE_DIR}/doomgeneric_android.c
+    ${CMAKE_SOURCE_DIR}/i_dummysound.c)
 
 target_include_directories(doomgeneric PRIVATE ${DG})
 

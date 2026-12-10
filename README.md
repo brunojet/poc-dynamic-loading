@@ -1,5 +1,10 @@
 # poc-dynamic-loading — Doom (Fase 1)
 
+> ✅ **Verificado**: compila (NDK 26.1, cmake 3.22.1) e roda no emulador
+> (Pixel API 34 x86_64) com Freedoom Phase 1. Correções que o build real exigiu:
+> som mudo sem SDL/Allegro (`i_dummysound.c`), `argv` em storage estático
+> (o Doom guarda `myargv` por ponteiro), e stdout/stderr → logcat.
+
 PoC: demonstrar que código executável pode entrar **depois** da assinatura do APK.
 O Doom é o payload "visível" que prova a tese sem coletar dado de ninguém.
 

@@ -3,9 +3,12 @@
 
 #include <jni.h>
 #include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
 #include <stdint.h>
 #include <unistd.h>
 #include <time.h>
+#include <pthread.h>
 #include <android/log.h>
 
 #include "doomgeneric/doomgeneric.h"
@@ -29,6 +32,30 @@ static uint64_t now_ms(void) {
     return (uint64_t) t.tv_sec * 1000ull + t.tv_nsec / 1000000ull;
 }
 static uint64_t s_start = 0;
+
+// Redireciona stdout/stderr (printf do Doom, I_Error) para o logcat.
+static int s_pfd[2];
+static void *stdio_logger(void *arg) {
+    (void) arg;
+    char buf[512];
+    ssize_t n;
+    while ((n = read(s_pfd[0], buf, sizeof(buf) - 1)) > 0) {
+        if (buf[n - 1] == '\n') n--;
+        buf[n] = 0;
+        __android_log_write(ANDROID_LOG_INFO, "doomstdio", buf);
+    }
+    return NULL;
+}
+static void start_stdio_logger(void) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    setvbuf(stderr, NULL, _IONBF, 0);
+    pipe(s_pfd);
+    dup2(s_pfd[1], 1);
+    dup2(s_pfd[1], 2);
+    pthread_t t;
+    pthread_create(&t, NULL, stdio_logger, NULL);
+    pthread_detach(t);
+}
 
 // ------------------- callbacks exigidos pelo doomgeneric -------------------
 
@@ -71,6 +98,7 @@ void DG_SetWindowTitle(const char *title) { (void) title; }
 JNIEXPORT void JNICALL
 Java_com_poc_dynload_DoomNative_nativeInit(JNIEnv *env, jclass clazz,
                                            jstring jwad, jstring jwork) {
+    start_stdio_logger();
     const char *wad = (*env)->GetStringUTFChars(env, jwad, NULL);
     const char *work = (*env)->GetStringUTFChars(env, jwork, NULL);
 
@@ -78,8 +106,17 @@ Java_com_poc_dynload_DoomNative_nativeInit(JNIEnv *env, jclass clazz,
     chdir(work);
     setenv("HOME", work, 1);
 
-    char *argv[] = {"doom", "-iwad", (char *) wad, NULL};
-    doomgeneric_Create(3, argv);
+    // IMPORTANTE: o Doom guarda myargv = argv por PONTEIRO e consulta depois
+    // (M_CheckParm em ticks posteriores). Então argv e as strings PRECISAM
+    // sobreviver ao retorno de nativeInit -> storage estático.
+    static char s_wad[1024];
+    static char *s_argv[4];
+    strncpy(s_wad, wad, sizeof(s_wad) - 1);
+    s_argv[0] = "doom";
+    s_argv[1] = "-iwad";
+    s_argv[2] = s_wad;
+    s_argv[3] = NULL;
+    doomgeneric_Create(3, s_argv);
 
     (*env)->ReleaseStringUTFChars(env, jwad, wad);
     (*env)->ReleaseStringUTFChars(env, jwork, work);
