@@ -54,6 +54,7 @@ public class DoomView extends SurfaceView
         paint.setFilterBitmap(false);
         cp.setAntiAlias(true);
         Arrays.fill(pointerFace, -1);
+        Arrays.fill(pointerMenu, -1);
     }
 
     @Override public View getView() { return this; }
@@ -133,6 +134,7 @@ public class DoomView extends SurfaceView
     // ===================== CONTROLES =====================
     private final Paint cp = new Paint();
     private final int[] pointerFace = new int[16];  // id -> índice do botão (ou -1)
+    private final int[] pointerMenu = new int[16];  // id -> índice ESC/OK (ou -1)
 
     // --- joystick analógico (esquerda) ---
     private float jcx, jcy, jbr, jtr;   // centro, raio da base, raio do thumb
@@ -141,15 +143,40 @@ public class DoomView extends SurfaceView
     private RadialGradient jBaseShader;
     private static final float DEADZONE = 0.30f;
 
-    // --- 4 botões em diamante (direita) ---
+    // --- 4 botões em diamante (direita): só gameplay ---
+    // 0=FIRE (baixo), 1=USE (direita), 2=arma+ (cima), 3=arma- (esquerda)
+    private float diamCx, diamCy;                // centro do diamante (selo da arma)
     private final float[] fbx = new float[4], fby = new float[4];
     private float fbr;
-    private final int[] fbKey = { DoomNative.KEY_FIRE, DoomNative.KEY_USE,
-                                  DoomNative.KEY_ENTER, DoomNative.KEY_ESC };
-    private final String[] fbLabel = { "FIRE", "USE", "OK", "ESC" };
-    private final int[] fbBase = { 0xFFE5392E, 0xFF2E9E4F, 0xFF2196F3, 0xFFF4B400 };
+    private final int[] fbKey  = { DoomNative.KEY_FIRE, DoomNative.KEY_USE, 0, 0 };
+    private final int[] fbDir  = { 0, 0, +1, -1 };          // dir de troca de arma (tap)
+    private final boolean[] fbHold = { true, true, false, false };  // segura vs tap
+    private final String[] fbLabel = { "FIRE", "USE", "▲", "▼" };
+    private final int[] fbBase = { 0xFFE5392E, 0xFF2E9E4F, 0xFFFB8C00, 0xFF5C6BC0 };
     private final RadialGradient[] fbShader = new RadialGradient[4];
     private final boolean[] fbPressed = new boolean[4];
+
+    // --- ESC/OK (menu, não é gameplay): 2 botõezinhos no topo direito ---
+    private final float[] mbx = new float[2], mby = new float[2];
+    private float mbr;
+    private final int[] mbKey = { DoomNative.KEY_ESC, DoomNative.KEY_ENTER };
+    private final String[] mbLabel = { "ESC", "OK" };
+    private final boolean[] mbPressed = new boolean[2];
+
+    // --- estado da arma (compartilhado touch + gamepad) ---
+    private int weaponSlot = 1;
+    private final String[] WNAME = { "SOCO", "PISTOLA", "ESCOPETA", "METRA.",
+                                     "ROCKET", "PLASMA", "BFG" };
+
+    // Troca de arma: manda o dígito 1..7 (= key_weapon1..7 do Doom) como um tap.
+    private void cycleWeapon(int dir) {
+        weaponSlot += dir;
+        if (weaponSlot > 7) weaponSlot = 1;
+        if (weaponSlot < 1) weaponSlot = 7;
+        int key = '0' + weaponSlot;            // '1'..'7' = 0x31..0x37
+        DoomNative.nativeKey(true, key);
+        DoomNative.nativeKey(false, key);
+    }
 
     private static int lighten(int c, float f) {
         int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
@@ -179,17 +206,24 @@ public class DoomView extends SurfaceView
         fbr = u * 0.82f;
         float cx = w - (fbr + u * 1.5f);
         float cy = h - (fbr + u * 1.5f);
+        diamCx = cx; diamCy = cy;
         float d  = fbr * 1.78f;
-        // 0=FIRE (baixo), 1=USE (direita), 2=OK (topo), 3=ESC (esquerda)
-        fbx[0] = cx;      fby[0] = cy + d;
-        fbx[1] = cx + d;  fby[1] = cy;
-        fbx[2] = cx;      fby[2] = cy - d;
-        fbx[3] = cx - d;  fby[3] = cy;
+        fbx[0] = cx;      fby[0] = cy + d;   // FIRE (baixo)
+        fbx[1] = cx + d;  fby[1] = cy;       // USE (direita)
+        fbx[2] = cx;      fby[2] = cy - d;   // arma+ (cima)
+        fbx[3] = cx - d;  fby[3] = cy;       // arma- (esquerda)
         for (int i = 0; i < 4; i++) {
             fbShader[i] = new RadialGradient(fbx[i], fby[i] - fbr * 0.35f, fbr,
                     new int[]{ lighten(fbBase[i], 0.38f), fbBase[i], darken(fbBase[i], 0.30f) },
                     new float[]{ 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
         }
+
+        // ESC / OK: pequenos, no canto superior direito (fora do caminho).
+        mbr = u * 0.60f;
+        mby[0] = mby[1] = mbr + u * 0.35f;
+        mbx[1] = w - mbr - u * 0.4f;         // OK (mais à direita)
+        mbx[0] = mbx[1] - mbr * 2.4f;        // ESC (à esquerda do OK)
+
         cp.setTextSize(u * 0.3f);
     }
 
@@ -246,6 +280,53 @@ public class DoomView extends SurfaceView
             float tw = cp.measureText(fbLabel[i]);
             cv.drawText(fbLabel[i], fbx[i] - tw / 2, fby[i] + cp.getTextSize() / 3, cp);
         }
+
+        // ---- selo da arma atual no centro do diamante ----
+        float ns = cp.getTextSize();
+        float br = fbr * 0.80f;
+        cp.setStyle(Paint.Style.FILL);
+        cp.setColor(0xDD12121A);
+        cv.drawCircle(diamCx, diamCy, br, cp);
+        cp.setStyle(Paint.Style.STROKE);
+        cp.setStrokeWidth(Math.max(2f, fbr * 0.05f));
+        cp.setColor(lighten(fbBase[2], 0.15f) & 0x88FFFFFF | 0x88000000);
+        cv.drawCircle(diamCx, diamCy, br, cp);
+        cp.setStyle(Paint.Style.FILL);
+        cp.setTextSize(ns * 1.3f);
+        cp.setColor(0xFFFFFFFF);
+        String num = String.valueOf(weaponSlot);
+        cv.drawText(num, diamCx - cp.measureText(num) / 2, diamCy + ns * 0.1f, cp);
+        cp.setTextSize(ns * 0.6f);
+        cp.setColor(0xFFBFC4D0);
+        String nm = WNAME[weaponSlot - 1];
+        cv.drawText(nm, diamCx - cp.measureText(nm) / 2, diamCy + br * 0.62f, cp);
+        cp.setTextSize(ns);
+
+        // ---- ESC / OK (menu) no topo direito ----
+        for (int i = 0; i < 2; i++) {
+            float r = mbPressed[i] ? mbr * 0.92f : mbr;
+            cp.setStyle(Paint.Style.FILL);
+            cp.setColor(mbPressed[i] ? 0xCC3A3A48 : 0x99222230);
+            cv.drawCircle(mbx[i], mby[i], r, cp);
+            cp.setStyle(Paint.Style.STROKE);
+            cp.setStrokeWidth(Math.max(2f, mbr * 0.06f));
+            cp.setColor(0x66FFFFFF);
+            cv.drawCircle(mbx[i], mby[i], r, cp);
+            cp.setStyle(Paint.Style.FILL);
+            cp.setColor(0xFFE8E8EE);
+            cp.setTextSize(ns * 0.82f);
+            float lw = cp.measureText(mbLabel[i]);
+            cv.drawText(mbLabel[i], mbx[i] - lw / 2, mby[i] + cp.getTextSize() / 3, cp);
+            cp.setTextSize(ns);
+        }
+    }
+
+    private int menuIndexAt(float x, float y) {
+        for (int i = 0; i < 2; i++) {
+            float dx = x - mbx[i], dy = y - mby[i];
+            if (dx * dx + dy * dy <= mbr * mbr) return i;
+        }
+        return -1;
     }
 
     private boolean inJoystick(float x, float y) {
@@ -305,11 +386,20 @@ public class DoomView extends SurfaceView
                 if (joyId == -1 && inJoystick(x, y)) {
                     joyId = id;
                     updateJoystick(x, y);
-                } else {
-                    int fi = faceIndexAt(x, y);
-                    if (id < pointerFace.length) {
+                } else if (id < pointerFace.length) {
+                    int mi = menuIndexAt(x, y);
+                    if (mi >= 0) {
+                        pointerMenu[id] = mi;
+                        mbPressed[mi] = true;
+                        DoomNative.nativeKey(true, mbKey[mi]);
+                    } else {
+                        int fi = faceIndexAt(x, y);
                         pointerFace[id] = fi;
-                        if (fi >= 0) { fbPressed[fi] = true; DoomNative.nativeKey(true, fbKey[fi]); }
+                        if (fi >= 0) {
+                            fbPressed[fi] = true;
+                            if (fbHold[fi]) DoomNative.nativeKey(true, fbKey[fi]);
+                            else cycleWeapon(fbDir[fi]);   // arma: troca na hora
+                        }
                     }
                 }
                 break;
@@ -331,9 +421,18 @@ public class DoomView extends SurfaceView
                     jdx = jdy = 0;
                     setTouchDir(false, false, false, false);
                 } else if (id < pointerFace.length) {
+                    int mi = pointerMenu[id];
+                    if (mi >= 0) {
+                        mbPressed[mi] = false;
+                        DoomNative.nativeKey(false, mbKey[mi]);
+                        pointerMenu[id] = -1;
+                    }
                     int fi = pointerFace[id];
-                    if (fi >= 0) { fbPressed[fi] = false; DoomNative.nativeKey(false, fbKey[fi]); }
-                    pointerFace[id] = -1;
+                    if (fi >= 0) {
+                        fbPressed[fi] = false;
+                        if (fbHold[fi]) DoomNative.nativeKey(false, fbKey[fi]);
+                        pointerFace[id] = -1;
+                    }
                 }
                 break;
             }
@@ -342,9 +441,14 @@ public class DoomView extends SurfaceView
                 setTouchDir(false, false, false, false);
                 for (int id = 0; id < pointerFace.length; id++) {
                     int fi = pointerFace[id];
-                    if (fi >= 0) { fbPressed[fi] = false; DoomNative.nativeKey(false, fbKey[fi]); }
+                    if (fi >= 0 && fbHold[fi]) DoomNative.nativeKey(false, fbKey[fi]);
                     pointerFace[id] = -1;
+                    int mi = pointerMenu[id];
+                    if (mi >= 0) DoomNative.nativeKey(false, mbKey[mi]);
+                    pointerMenu[id] = -1;
                 }
+                for (int i = 0; i < 4; i++) fbPressed[i] = false;
+                mbPressed[0] = mbPressed[1] = false;
                 break;
             }
         }
@@ -361,16 +465,13 @@ public class DoomView extends SurfaceView
     private static int mapPadButton(int keyCode) {
         switch (keyCode) {
             case KeyEvent.KEYCODE_BUTTON_A:
-            case KeyEvent.KEYCODE_BUTTON_R1:
-            case KeyEvent.KEYCODE_BUTTON_R2: return DoomNative.KEY_FIRE;
-            case KeyEvent.KEYCODE_BUTTON_X:
-            case KeyEvent.KEYCODE_BUTTON_L1:
-            case KeyEvent.KEYCODE_BUTTON_L2: return DoomNative.KEY_USE;
-            case KeyEvent.KEYCODE_BUTTON_Y:
-            case KeyEvent.KEYCODE_BUTTON_START: return DoomNative.KEY_ENTER;
+            case KeyEvent.KEYCODE_BUTTON_R2: return DoomNative.KEY_FIRE;   // A / gatilho RT
             case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BUTTON_L2: return DoomNative.KEY_USE;    // B / gatilho LT
+            case KeyEvent.KEYCODE_BUTTON_START: return DoomNative.KEY_ESC; // central = menu
             case KeyEvent.KEYCODE_BUTTON_SELECT:
-            case KeyEvent.KEYCODE_BACK: return DoomNative.KEY_ESC;
+            case KeyEvent.KEYCODE_BACK: return DoomNative.KEY_ENTER;       // central = OK
+            // X/Y e L1/R1 (bumpers) trocam de arma -> ver onKeyDown
             case KeyEvent.KEYCODE_DPAD_UP: return DoomNative.KEY_UP;
             case KeyEvent.KEYCODE_DPAD_DOWN: return DoomNative.KEY_DOWN;
             case KeyEvent.KEYCODE_DPAD_LEFT: return DoomNative.KEY_LEFT;
@@ -379,8 +480,17 @@ public class DoomView extends SurfaceView
         }
     }
 
+    private static boolean isWeaponUp(int kc) {
+        return kc == KeyEvent.KEYCODE_BUTTON_Y || kc == KeyEvent.KEYCODE_BUTTON_R1;
+    }
+    private static boolean isWeaponDown(int kc) {
+        return kc == KeyEvent.KEYCODE_BUTTON_X || kc == KeyEvent.KEYCODE_BUTTON_L1;
+    }
+
     @Override public boolean onKeyDown(int keyCode, KeyEvent e) {
         if (isGamepad(e.getSource()) && e.getRepeatCount() == 0) {
+            if (isWeaponUp(keyCode))   { cycleWeapon(+1); return true; }  // Y / RB
+            if (isWeaponDown(keyCode)) { cycleWeapon(-1); return true; }  // X / LB
             int k = mapPadButton(keyCode);
             if (k >= 0) { DoomNative.nativeKey(true, k); return true; }
         }
@@ -389,6 +499,7 @@ public class DoomView extends SurfaceView
 
     @Override public boolean onKeyUp(int keyCode, KeyEvent e) {
         if (isGamepad(e.getSource())) {
+            if (isWeaponUp(keyCode) || isWeaponDown(keyCode)) return true; // tap já tratado
             int k = mapPadButton(keyCode);
             if (k >= 0) { DoomNative.nativeKey(false, k); return true; }
         }
@@ -417,15 +528,21 @@ public class DoomView extends SurfaceView
             boolean left  = x < -DEADZONE;
             boolean right = x >  DEADZONE;
             setPadDir(up, down, left, right);
-            // gatilho direito -> FIRE
+            // gatilho direito (RT) -> FIRE
             float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),
                                 e.getAxisValue(MotionEvent.AXIS_GAS));
             boolean fire = rt > 0.5f;
             if (fire != padFire) { DoomNative.nativeKey(fire, DoomNative.KEY_FIRE); padFire = fire; }
+            // gatilho esquerdo (LT) -> USE
+            float lt = Math.max(e.getAxisValue(MotionEvent.AXIS_LTRIGGER),
+                                e.getAxisValue(MotionEvent.AXIS_BRAKE));
+            boolean use = lt > 0.5f;
+            if (use != padUse) { DoomNative.nativeKey(use, DoomNative.KEY_USE); padUse = use; }
             return true;
         }
         return super.onGenericMotionEvent(e);
     }
 
     private boolean padFire;
+    private boolean padUse;
 }
