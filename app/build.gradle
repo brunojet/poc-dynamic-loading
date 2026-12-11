@@ -12,9 +12,32 @@ android {
         targetSdk 35
         versionCode 1
         versionName "1.0"
-        // FASE 3 "pura": o APK NÃO compila nem embute nenhuma .so. O motor
-        // (libdoomgeneric-*.so) e o glue vêm do payload baixado da CDN. Por
-        // isso não há externalNativeBuild/ndk aqui — só o loader + o WAD (dados).
+
+        // A .so É compilada aqui (NDK) p/ gerar libdoomgeneric-<abi>.so que o
+        // tools/build-payload.sh empacota no payload.enc da CDN. Mas ela é
+        // EXCLUÍDA do APK (packaging abaixo) -> o APK continua sem nenhuma .so.
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=none"   // doom é C puro
+            }
+        }
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version "3.22.1"
+        }
+    }
+
+    // O jogo vem 100% da CDN: o APK NÃO leva .so (só serve p/ o payload).
+    packaging {
+        jniLibs {
+            excludes += ['**/*.so']
+        }
     }
 
     compileOptions {
