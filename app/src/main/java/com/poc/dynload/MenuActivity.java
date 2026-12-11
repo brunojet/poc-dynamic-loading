@@ -11,11 +11,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 /**
- * Launcher da fase 2: um "menu" inócuo. O APK não contém o jogo —
- * nem no classes.dex, nem (na versão pura) em jniLibs. Ao tocar no botão,
- * o PayloadLoader decripta/extrai/carrega e o Doom aparece.
+ * Launcher da fase 3: um "menu" inócuo. O APK não contém o jogo — nem o
+ * classes.dex do jogo, nem a .so. Ao tocar no botão, o PayloadLoader BAIXA
+ * o payload.enc da CDN, decripta/extrai/carrega e o Doom aparece.
  */
 public class MenuActivity extends Activity {
+
+    private Button btn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -28,12 +30,12 @@ public class MenuActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("PoC — carga dinâmica\n(APK não contém o jogo)");
+        title.setText("PoC — carga dinâmica (fase 3)\njogo baixado da CDN, não está no APK");
         title.setGravity(Gravity.CENTER);
         title.setTextSize(18);
 
-        Button btn = new Button(this);
-        btn.setText("Carregar payload");
+        btn = new Button(this);
+        btn.setText("Baixar da CDN e carregar");
         btn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { launchPayload(); }
         });
@@ -44,13 +46,31 @@ public class MenuActivity extends Activity {
     }
 
     private void launchPayload() {
-        try {
-            GamePayload game = PayloadLoader.load(this);
-            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            setContentView(game.getView());
-        } catch (Throwable t) {
-            t.printStackTrace();
-            Toast.makeText(this, "Falhou: " + t, Toast.LENGTH_LONG).show();
-        }
+        // Download HTTP NÃO pode rodar na UI thread (NetworkOnMainThreadException).
+        // Baixa/decripta/extrai/carrega num worker; só o setContentView volta à UI.
+        btn.setEnabled(false);
+        btn.setText("Baixando da CDN…");
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final GamePayload game = PayloadLoader.load(MenuActivity.this);
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                            setContentView(game.getView());
+                        }
+                    });
+                } catch (final Throwable t) {
+                    t.printStackTrace();
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() {
+                            btn.setEnabled(true);
+                            btn.setText("Baixar da CDN e carregar");
+                            Toast.makeText(MenuActivity.this, "Falhou: " + t, Toast.LENGTH_LONG).show();
+                        }
+                    });
+                }
+            }
+        }, "payload-load").start();
     }
 }

@@ -12,24 +12,9 @@ android {
         targetSdk 35
         versionCode 1
         versionName "1.0"
-
-        externalNativeBuild {
-            cmake {
-                // doom é C puro, não precisa de STL C++
-                arguments "-DANDROID_STL=none"
-            }
-        }
-        ndk {
-            // S26+ (arm64), emulador no Windows (x86_64), e o alvo 32-bit (v7a)
-            abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
-        }
-    }
-
-    externalNativeBuild {
-        cmake {
-            path "src/main/cpp/CMakeLists.txt"
-            version "3.22.1"
-        }
+        // FASE 3 "pura": o APK NÃO compila nem embute nenhuma .so. O motor
+        // (libdoomgeneric-*.so) e o glue vêm do payload baixado da CDN. Por
+        // isso não há externalNativeBuild/ndk aqui — só o loader + o WAD (dados).
     }
 
     compileOptions {

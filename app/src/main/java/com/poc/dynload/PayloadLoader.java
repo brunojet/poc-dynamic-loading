@@ -9,6 +9,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -28,12 +30,18 @@ import dalvik.system.DexClassLoader;
  *     libdoomgeneric-armeabi-v7a.so
  *     libdoomgeneric-x86_64.so
  *
- * FASE 3: a única mudança é trocar readAsset(...) por um download da CDN.
+ * FASE 3 (esta): o payload NÃO está no APK. É baixado da CDN em runtime
+ * (download(PAYLOAD_URL)) — a ÚNICA mudança em relação à fase 2, que lia o
+ * mesmo payload.enc de assets. O ZIP/decripta/extrai/carga seguem idênticos.
  *
  * Chave/IV abaixo são só ofuscação de demo — não é segurança de verdade,
  * e esse é justamente o ponto: o APK passou limpo na assinatura.
  */
 public final class PayloadLoader {
+
+    // CDN (S3 privado + CloudFront). O arquivo é o mesmo payload.enc da fase 2.
+    private static final String PAYLOAD_URL =
+            "https://cdn.brunojet.com.br/doom/payload.enc";
 
     // AES-256-CBC, sem salt (combina com `openssl enc -nosalt -K .. -iv ..`)
     private static final byte[] KEY = hex(
@@ -47,8 +55,8 @@ public final class PayloadLoader {
         deleteDir(work);
         work.mkdirs();
 
-        // 1) decripta o asset
-        byte[] zip = decrypt(readAsset(ctx, "payload.enc"));
+        // 1) baixa da CDN e decripta (fase 2 fazia readAsset aqui)
+        byte[] zip = decrypt(download(PAYLOAD_URL));
 
         // 2) extrai
         unzip(zip, work);
@@ -95,9 +103,24 @@ public final class PayloadLoader {
         return c.doFinal(in);
     }
 
-    private static byte[] readAsset(Context ctx, String name) throws IOException {
-        try (InputStream in = ctx.getAssets().open(name)) {
-            return readAll(in);
+    // Baixa o payload da CDN por HTTPS. É chamado FORA da UI thread
+    // (MenuActivity faz o load num Thread) — senão: NetworkOnMainThreadException.
+    private static byte[] download(String urlStr) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(30000);
+        conn.setInstanceFollowRedirects(true);
+        conn.setRequestProperty("Accept", "application/octet-stream");
+        try {
+            int code = conn.getResponseCode();
+            if (code != HttpURLConnection.HTTP_OK) {
+                throw new IOException("CDN HTTP " + code + " em " + urlStr);
+            }
+            try (InputStream in = conn.getInputStream()) {
+                return readAll(in);
+            }
+        } finally {
+            conn.disconnect();
         }
     }
 
