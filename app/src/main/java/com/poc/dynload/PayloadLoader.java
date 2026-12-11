@@ -43,9 +43,11 @@ import dalvik.system.DexClassLoader;
  */
 public final class PayloadLoader {
 
-    // CDN (S3 privado + CloudFront). payload.enc = glue(dex) + .so por ABI.
-    private static final String PAYLOAD_URL =
-            "https://cdn.brunojet.com.br/doom/payload.enc";
+    // CDN (S3 privado + CloudFront). A URL do payload vem do BuildConfig porque
+    // muda por variante: cdn30/cdn26 baixam payload.enc (glue + .so por ABI); a
+    // variante "embed" baixa payload-glue.enc (so o glue) e usa a .so que ja vem
+    // DENTRO do APK (BuildConfig.EMBEDDED_SO). Isso existe por causa de POS
+    // endurecido (Positivo): ele bloqueia carregar .so externa, mas nao o dex.
     // O WAD (dados do jogo) também vem da CDN — o APK não leva assets.
     private static final String WAD_URL =
             "https://cdn.brunojet.com.br/doom/doom1.wad";
@@ -75,15 +77,20 @@ public final class PayloadLoader {
         deleteDir(work);
         work.mkdirs();
 
-        // 1) payload.enc (motor + glue): baixa da CDN, com cache por versão
-        File encCache = new File(ctx.getCacheDir(), "payload.enc");
+        // 1) payload (motor + glue, ou só o glue na variante embed): baixa da
+        //    CDN, com cache por versão. O arquivo de cache segue o nome do
+        //    artefato (payload.enc / payload-glue.enc) p/ não misturar entre
+        //    variantes e p/ trocar de variante não rebaixar o que não mudou.
+        String payloadUrl = BuildConfig.PAYLOAD_URL;
+        String encName = payloadUrl.substring(payloadUrl.lastIndexOf('/') + 1);
+        File encCache = new File(ctx.getCacheDir(), encName);
         byte[] enc;
         if (sameVersion && encCache.exists() && encCache.length() > 0) {
             phase(p, "Motor em cache (v" + version + ")");
             enc = readFile(encCache);
         } else {
             phase(p, "Baixando motor da CDN…");
-            enc = download(PAYLOAD_URL, p);
+            enc = download(payloadUrl, p);
             writeAll(encCache, enc);
         }
 
@@ -104,22 +111,31 @@ public final class PayloadLoader {
         byte[] zip = decrypt(enc);
         unzip(zip, work);
 
-        // 3) escolhe a .so da ABI e deixa no dir com o nome libdoomgeneric.so
-        String abi = Build.SUPPORTED_ABIS[0];
-        File soSrc = new File(work, "libdoomgeneric-" + abi + ".so");
-        if (!soSrc.exists()) {
-            throw new IOException("Sem .so para a ABI " + abi
-                    + " (SUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + ")");
+        // 3) de onde vem a libdoomgeneric.so que o glue vai carregar:
+        //    - cdn30/cdn26: a .so veio NO payload; escolhe a ABI e deixa como
+        //      libdoomgeneric.so no work dir, que vira o librarySearchPath.
+        //    - embed: a .so já está DENTRO do APK (nativeLibraryDir), assinada;
+        //      não vem da CDN. É o caminho que roda em POS endurecido (Positivo),
+        //      que bloqueia carregar .so externa mas não o dex.
+        String libSearchPath;
+        if (BuildConfig.EMBEDDED_SO) {
+            libSearchPath = ctx.getApplicationInfo().nativeLibraryDir;
+        } else {
+            String abi = Build.SUPPORTED_ABIS[0];
+            File soSrc = new File(work, "libdoomgeneric-" + abi + ".so");
+            if (!soSrc.exists()) {
+                throw new IOException("Sem .so para a ABI " + abi
+                        + " (SUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + ")");
+            }
+            File soDst = new File(work, "libdoomgeneric.so");
+            soDst.delete();
+            soSrc.renameTo(soDst);
+            libSearchPath = work.getAbsolutePath();
         }
-        File soDst = new File(work, "libdoomgeneric.so");
-        soDst.delete();
-        soSrc.renameTo(soDst);
         // De propósito NÃO carregamos a .so aqui. A lib e a classe DoomNative
         // precisam estar no MESMO classloader, senão os métodos nativos não
-        // resolvem (UnsatisfiedLinkError). Então o dir vira librarySearchPath
-        // do DexClassLoader e o próprio payload faz System.loadLibrary. Em
-        // device endurecido (W^X) a carga pode ser barrada pelo SELinux — aí
-        // o erro É o resultado da PoC.
+        // resolvem (UnsatisfiedLinkError). Então o librarySearchPath do
+        // DexClassLoader aponta pra .so e o próprio payload faz System.loadLibrary.
 
         // 4) carrega o dex (glue.jar) e instancia a View por reflexão
         File jar = new File(work, "glue.jar");
@@ -130,7 +146,7 @@ public final class PayloadLoader {
         DexClassLoader dcl = new DexClassLoader(
                 jar.getAbsolutePath(),
                 work.getAbsolutePath(),   // optimizedDir (ignorado em ART recente)
-                work.getAbsolutePath(),   // librarySearchPath: acha libdoomgeneric.so
+                libSearchPath,            // acha libdoomgeneric.so (payload ou APK)
                 ctx.getClassLoader());    // pai = app, pra achar android.* e GamePayload
 
         Class<?> cls = dcl.loadClass("com.poc.dynload.DoomView");

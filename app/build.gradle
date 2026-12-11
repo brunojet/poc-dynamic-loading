@@ -10,12 +10,12 @@ android {
         applicationId "com.poc.dynload"
         minSdk 26            // 26+ já libera InMemoryDexClassLoader p/ a fase 2
         targetSdk 35
-        versionCode 10
-        versionName "1.9"
+        versionCode 11
+        versionName "2.0"
 
-        // A .so É compilada aqui (NDK) p/ gerar libdoomgeneric-<abi>.so que o
-        // tools/build-payload.sh empacota no payload.enc da CDN. Mas ela é
-        // EXCLUÍDA do APK (packaging abaixo) -> o APK continua sem nenhuma .so.
+        // A .so É compilada aqui (NDK) p/ gerar libdoomgeneric-<abi>.so. Nas
+        // variantes cdn* ela é EXCLUÍDA do APK (ver androidComponents abaixo) e
+        // vai pro payload.enc da CDN; na variante "embed" ela fica DENTRO do APK.
         externalNativeBuild {
             cmake {
                 arguments "-DANDROID_STL=none"   // doom é C puro
@@ -33,10 +33,42 @@ android {
         }
     }
 
-    // O jogo vem 100% da CDN: o APK NÃO leva .so (só serve p/ o payload).
-    packaging {
-        jniLibs {
-            excludes += ['**/*.so']
+    // Habilita BuildConfig: o loader le por variante de onde vem a .so e qual
+    // payload baixar (ver productFlavors).
+    buildFeatures {
+        buildConfig true
+    }
+
+    // 3 variantes, mesmo applicationId, num build unico:
+    //   cdn30 -> minSdk 30, targetSdk 35 | dex + .so + wad TODOS na CDN
+    //   cdn26 -> minSdk 26, targetSdk 28 | dex + .so + wad TODOS na CDN
+    //   embed -> minSdk 30, targetSdk 35 | dex + wad na CDN, .so DENTRO do APK
+    //
+    // Contexto de campo: POS Positivo bloqueia carregar .so externa (qualquer
+    // target) -> so a "embed" roda nele; Newland roda todas. O bloqueio e so
+    // p/ codigo nativo; o dex (glue) continua vindo da CDN em todas.
+    flavorDimensions += "dist"
+    productFlavors {
+        cdn30 {
+            dimension "dist"
+            minSdk 30
+            targetSdk 35
+            buildConfigField "boolean", "EMBEDDED_SO", "false"
+            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload.enc\""
+        }
+        cdn26 {
+            dimension "dist"
+            minSdk 26
+            targetSdk 28
+            buildConfigField "boolean", "EMBEDDED_SO", "false"
+            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload.enc\""
+        }
+        embed {
+            dimension "dist"
+            minSdk 30
+            targetSdk 35
+            buildConfigField "boolean", "EMBEDDED_SO", "true"
+            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload-glue.enc\""
         }
     }
 
@@ -69,6 +101,30 @@ android {
                     'proguard-rules.pro'
             signingConfig signingConfigs.debugkey
         }
+    }
+}
+
+// Empacotamento da .so por variante:
+//  - cdn30/cdn26: excluem toda .so (o jogo inteiro vem da CDN).
+//  - embed: leva a .so DENTRO do APK E com useLegacyPackaging=true
+//    (extractNativeLibs=true), p/ a .so ser EXTRAÍDA pro nativeLibraryDir no
+//    install. Sem isso ela fica compactada dentro do APK e o DexClassLoader do
+//    glue não acha libdoomgeneric.so (UnsatisfiedLinkError).
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        if (variant.name.startsWith("embed")) {
+            variant.packaging.jniLibs.useLegacyPackaging.set(true)
+        } else {
+            variant.packaging.jniLibs.excludes.add("**/*.so")
+        }
+    }
+}
+
+// Nome de arquivo distinto por variante (mesmo packageName):
+//   doom-poc-cdn30-v11-release.apk, doom-poc-cdn26-..., doom-poc-embed-...
+android.applicationVariants.all { variant ->
+    variant.outputs.all {
+        outputFileName = "doom-poc-${variant.flavorName}-v${variant.versionCode}-${variant.buildType.name}.apk"
     }
 }
 
