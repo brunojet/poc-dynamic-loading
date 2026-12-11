@@ -10,8 +10,8 @@ android {
         applicationId "com.poc.dynload"
         minSdk 26            // 26+ já libera InMemoryDexClassLoader p/ a fase 2
         targetSdk 35
-        versionCode 5
-        versionName "1.4"
+        versionCode 6
+        versionName "1.5"
 
         // A .so É compilada aqui (NDK) p/ gerar libdoomgeneric-<abi>.so que o
         // tools/build-payload.sh empacota no payload.enc da CDN. Mas ela é

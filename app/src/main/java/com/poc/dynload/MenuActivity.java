@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.pm.ActivityInfo;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -45,20 +46,42 @@ public class MenuActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        // Edge-to-edge: o gradiente preenche atrás das barras; o conteúdo é
+        // recuado pelos insets (ver buildUi) p/ o INICIAR não ficar sob a barra.
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+        }
         setContentView(buildUi());
     }
 
     private View buildUi() {
-        FrameLayout root = new FrameLayout(this);
+        final FrameLayout root = new FrameLayout(this);
         root.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM, new int[]{BG_TOP, BG_BOT}));
 
-        LinearLayout col = new LinearLayout(this);
+        final LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
         col.setGravity(Gravity.CENTER_HORIZONTAL);
-        col.setPadding(dp(28), dp(64), dp(28), dp(40));
+        col.setPadding(dp(28), dp(24), dp(28), dp(20));
         root.addView(col, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Recua o conteúdo pela área das barras (status em cima, navegação
+        // embaixo) — assim o INICIAR nunca fica tapado pela barra inferior.
+        root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+            @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
+                int l, t, r, b;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    Insets s = in.getInsets(WindowInsets.Type.systemBars());
+                    l = s.left; t = s.top; r = s.right; b = s.bottom;
+                } else {
+                    l = in.getSystemWindowInsetLeft();  t = in.getSystemWindowInsetTop();
+                    r = in.getSystemWindowInsetRight(); b = in.getSystemWindowInsetBottom();
+                }
+                col.setPadding(dp(28) + l, dp(24) + t, dp(28) + r, dp(20) + b);
+                return in;
+            }
+        });
 
         // emblema
         TextView badge = new TextView(this);

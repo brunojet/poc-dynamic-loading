@@ -5,8 +5,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.graphics.Shader;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -51,7 +53,7 @@ public class DoomView extends SurfaceView
         setFocusableInTouchMode(true);   // p/ receber eventos do gamepad
         paint.setFilterBitmap(false);
         cp.setAntiAlias(true);
-        Arrays.fill(pointerKey, -1);
+        Arrays.fill(pointerFace, -1);
     }
 
     @Override public View getView() { return this; }
@@ -130,12 +132,13 @@ public class DoomView extends SurfaceView
 
     // ===================== CONTROLES =====================
     private final Paint cp = new Paint();
-    private final int[] pointerKey = new int[16];   // id -> doomKey (botões)
+    private final int[] pointerFace = new int[16];  // id -> índice do botão (ou -1)
 
     // --- joystick analógico (esquerda) ---
     private float jcx, jcy, jbr, jtr;   // centro, raio da base, raio do thumb
     private float jdx, jdy;             // deslocamento do thumb (desenho)
     private int joyId = -1;             // ponteiro que controla o joystick
+    private RadialGradient jBaseShader;
     private static final float DEADZONE = 0.30f;
 
     // --- 4 botões em diamante (direita) ---
@@ -144,56 +147,101 @@ public class DoomView extends SurfaceView
     private final int[] fbKey = { DoomNative.KEY_FIRE, DoomNative.KEY_USE,
                                   DoomNative.KEY_ENTER, DoomNative.KEY_ESC };
     private final String[] fbLabel = { "FIRE", "USE", "OK", "ESC" };
-    // cores por botão (A/B/X/Y vibe)
-    private final int[] fbColor = { 0xCCE53935, 0xCC43A047, 0xCC1E88E5, 0xCCFDD835 };
+    private final int[] fbBase = { 0xFFE5392E, 0xFF2E9E4F, 0xFF2196F3, 0xFFF4B400 };
+    private final RadialGradient[] fbShader = new RadialGradient[4];
+    private final boolean[] fbPressed = new boolean[4];
+
+    private static int lighten(int c, float f) {
+        int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+        r = (int) (r + (255 - r) * f); g = (int) (g + (255 - g) * f); b = (int) (b + (255 - b) * f);
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
+    private static int darken(int c, float f) {
+        int r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff;
+        r = (int) (r * (1 - f)); g = (int) (g * (1 - f)); b = (int) (b * (1 - f));
+        return 0xFF000000 | (r << 16) | (g << 8) | b;
+    }
 
     private void layoutControls(int w, int h) {
         float u = Math.min(w, h) / 8f;
 
         // Joystick: base no canto inferior esquerdo.
         jbr = u * 1.7f;
-        jtr = u * 0.8f;
+        jtr = u * 0.82f;
         jcx = jbr + u * 0.5f;
         jcy = h - jbr - u * 0.5f;
         jdx = jdy = 0;
+        jBaseShader = new RadialGradient(jcx, jcy, jbr,
+                new int[]{ 0x33000000, 0x18000000, 0x3C000000 },
+                new float[]{ 0f, 0.72f, 1f }, Shader.TileMode.CLAMP);
 
         // Diamante de 4 botões no canto inferior direito.
         fbr = u * 0.82f;
-        float cx = w - (fbr + u * 1.4f);
-        float cy = h - (fbr + u * 1.4f);
-        float d  = fbr * 1.7f;
+        float cx = w - (fbr + u * 1.5f);
+        float cy = h - (fbr + u * 1.5f);
+        float d  = fbr * 1.78f;
         // 0=FIRE (baixo), 1=USE (direita), 2=OK (topo), 3=ESC (esquerda)
         fbx[0] = cx;      fby[0] = cy + d;
         fbx[1] = cx + d;  fby[1] = cy;
         fbx[2] = cx;      fby[2] = cy - d;
         fbx[3] = cx - d;  fby[3] = cy;
-
+        for (int i = 0; i < 4; i++) {
+            fbShader[i] = new RadialGradient(fbx[i], fby[i] - fbr * 0.35f, fbr,
+                    new int[]{ lighten(fbBase[i], 0.38f), fbBase[i], darken(fbBase[i], 0.30f) },
+                    new float[]{ 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
+        }
         cp.setTextSize(u * 0.3f);
     }
 
     private void drawControls(Canvas cv) {
-        // base do joystick
-        cp.setStyle(Paint.Style.STROKE);
-        cp.setStrokeWidth(Math.max(3f, jbr * 0.04f));
-        cp.setColor(0x55FFFFFF);
-        cv.drawCircle(jcx, jcy, jbr, cp);
-        // thumb
+        // ---- joystick ----
         cp.setStyle(Paint.Style.FILL);
-        cp.setColor(0x66FFFFFF);
-        cv.drawCircle(jcx + jdx, jcy + jdy, jtr, cp);
+        cp.setShader(jBaseShader);
+        cv.drawCircle(jcx, jcy, jbr, cp);
+        cp.setShader(null);
         cp.setStyle(Paint.Style.STROKE);
-        cp.setColor(0xAAFFFFFF);
-        cv.drawCircle(jcx + jdx, jcy + jdy, jtr, cp);
+        cp.setStrokeWidth(Math.max(3f, jbr * 0.05f));
+        cp.setColor(joyId >= 0 ? 0x99FFFFFF : 0x44FFFFFF);
+        cv.drawCircle(jcx, jcy, jbr, cp);
+        // thumb (sombra + corpo claro + brilho)
+        float tx = jcx + jdx, ty = jcy + jdy;
+        cp.setStyle(Paint.Style.FILL);
+        cp.setColor(0x44000000);
+        cv.drawCircle(tx, ty + jtr * 0.12f, jtr, cp);
+        cp.setColor(joyId >= 0 ? 0xFFF2F2F6 : 0xFFDDDDE4);
+        cv.drawCircle(tx, ty, jtr, cp);
+        cp.setColor(0x55FFFFFF);
+        cv.drawCircle(tx, ty - jtr * 0.33f, jtr * 0.44f, cp);
+        cp.setStyle(Paint.Style.STROKE);
+        cp.setStrokeWidth(Math.max(2f, jtr * 0.05f));
+        cp.setColor(0x33000000);
+        cv.drawCircle(tx, ty, jtr, cp);
 
-        // 4 botões
+        // ---- 4 botões ----
         for (int i = 0; i < 4; i++) {
+            float r = fbPressed[i] ? fbr * 0.93f : fbr;
+            // sombra projetada
             cp.setStyle(Paint.Style.FILL);
-            cp.setColor(fbColor[i]);
-            cv.drawCircle(fbx[i], fby[i], fbr, cp);
+            cp.setColor(0x55000000);
+            cv.drawCircle(fbx[i], fby[i] + fbr * 0.11f, r, cp);
+            // corpo com gradiente radial
+            cp.setShader(fbShader[i]);
+            cv.drawCircle(fbx[i], fby[i], r, cp);
+            cp.setShader(null);
+            if (fbPressed[i]) {
+                cp.setColor(0x33FFFFFF);
+                cv.drawCircle(fbx[i], fby[i], r, cp);
+            }
+            // aro
             cp.setStyle(Paint.Style.STROKE);
-            cp.setColor(0x80000000);
-            cv.drawCircle(fbx[i], fby[i], fbr, cp);
+            cp.setStrokeWidth(Math.max(2f, fbr * 0.045f));
+            cp.setColor(0x66000000);
+            cv.drawCircle(fbx[i], fby[i], r, cp);
+            // brilho no topo
             cp.setStyle(Paint.Style.FILL);
+            cp.setColor(0x3CFFFFFF);
+            cv.drawCircle(fbx[i], fby[i] - r * 0.32f, r * 0.44f, cp);
+            // rótulo
             cp.setColor(0xFFFFFFFF);
             float tw = cp.measureText(fbLabel[i]);
             cv.drawText(fbLabel[i], fbx[i] - tw / 2, fby[i] + cp.getTextSize() / 3, cp);
@@ -205,10 +253,10 @@ public class DoomView extends SurfaceView
         return dx * dx + dy * dy <= (jbr * 1.35f) * (jbr * 1.35f);
     }
 
-    private int faceKeyAt(float x, float y) {
+    private int faceIndexAt(float x, float y) {
         for (int i = 0; i < 4; i++) {
             float dx = x - fbx[i], dy = y - fby[i];
-            if (dx * dx + dy * dy <= fbr * fbr) return fbKey[i];
+            if (dx * dx + dy * dy <= fbr * fbr) return i;
         }
         return -1;
     }
@@ -258,10 +306,10 @@ public class DoomView extends SurfaceView
                     joyId = id;
                     updateJoystick(x, y);
                 } else {
-                    int k = faceKeyAt(x, y);
-                    if (id < pointerKey.length) {
-                        pointerKey[id] = k;
-                        if (k >= 0) DoomNative.nativeKey(true, k);
+                    int fi = faceIndexAt(x, y);
+                    if (id < pointerFace.length) {
+                        pointerFace[id] = fi;
+                        if (fi >= 0) { fbPressed[fi] = true; DoomNative.nativeKey(true, fbKey[fi]); }
                     }
                 }
                 break;
@@ -282,19 +330,20 @@ public class DoomView extends SurfaceView
                     joyId = -1;
                     jdx = jdy = 0;
                     setTouchDir(false, false, false, false);
-                } else if (id < pointerKey.length) {
-                    int k = pointerKey[id];
-                    if (k >= 0) DoomNative.nativeKey(false, k);
-                    pointerKey[id] = -1;
+                } else if (id < pointerFace.length) {
+                    int fi = pointerFace[id];
+                    if (fi >= 0) { fbPressed[fi] = false; DoomNative.nativeKey(false, fbKey[fi]); }
+                    pointerFace[id] = -1;
                 }
                 break;
             }
             case MotionEvent.ACTION_CANCEL: {
                 joyId = -1; jdx = jdy = 0;
                 setTouchDir(false, false, false, false);
-                for (int id = 0; id < pointerKey.length; id++) {
-                    int k = pointerKey[id];
-                    if (k >= 0) { DoomNative.nativeKey(false, k); pointerKey[id] = -1; }
+                for (int id = 0; id < pointerFace.length; id++) {
+                    int fi = pointerFace[id];
+                    if (fi >= 0) { fbPressed[fi] = false; DoomNative.nativeKey(false, fbKey[fi]); }
+                    pointerFace[id] = -1;
                 }
                 break;
             }
