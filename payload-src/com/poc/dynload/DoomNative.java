@@ -29,4 +29,6 @@ final class DoomNative {
     static native void nativeTick();
     static native ByteBuffer nativeGetFrameBuffer();
     static native void nativeKey(boolean down, int doomKey);
+    static native int nativeGetWeapon();        // weapontype_t da arma empunhada
+    static native void nativeWeaponCycle(int dir); // troca arma no engine (+1/-1)
 }

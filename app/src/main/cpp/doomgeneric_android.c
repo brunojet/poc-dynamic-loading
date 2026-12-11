@@ -12,6 +12,7 @@
 #include <android/log.h>
 
 #include "doomgeneric/doomgeneric.h"
+#include "doomgeneric/doomstat.h"   // players[], consoleplayer, readyweapon
 
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "doomgeneric", __VA_ARGS__)
 
@@ -141,5 +142,30 @@ Java_com_poc_dynload_DoomNative_nativeKey(JNIEnv *env, jclass clazz,
         s_kq[s_khead].pressed = down ? 1 : 0;
         s_kq[s_khead].key = (unsigned char) key;
         s_khead = nh;
+    }
+}
+
+// Arma empunhada no momento (weapontype_t: 0=punho,1=pistola,2=escopeta,
+// 3=metralhadora,4=rocket,5=plasma,6=bfg,7=motosserra,8=super escopeta).
+JNIEXPORT jint JNICALL
+Java_com_poc_dynload_DoomNative_nativeGetWeapon(JNIEnv *env, jclass clazz) {
+    return (jint) players[consoleplayer].readyweapon;
+}
+
+// Troca de arma direto no engine: pula para a PRÓXIMA (dir>0) ou ANTERIOR
+// (dir<0) arma que o jogador POSSUI, setando pendingweapon. Evita o sistema
+// de teclas (em que ']' acabava acionando o menu). dir: +1 ou -1.
+JNIEXPORT void JNICALL
+Java_com_poc_dynload_DoomNative_nativeWeaponCycle(JNIEnv *env, jclass clazz, jint dir) {
+    player_t *p = &players[consoleplayer];
+    int step = (dir >= 0) ? 1 : -1;
+    int cur = (int) p->readyweapon;
+    if (cur < 0 || cur >= NUMWEAPONS) cur = 0;
+    for (int i = 0; i < NUMWEAPONS; i++) {
+        cur = (cur + step + NUMWEAPONS) % NUMWEAPONS;
+        if (p->weaponowned[cur]) {
+            p->pendingweapon = (weapontype_t) cur;
+            break;
+        }
     }
 }

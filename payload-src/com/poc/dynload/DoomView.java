@@ -163,19 +163,15 @@ public class DoomView extends SurfaceView
     private final String[] mbLabel = { "ESC", "OK" };
     private final boolean[] mbPressed = new boolean[2];
 
-    // --- estado da arma (compartilhado touch + gamepad) ---
-    private int weaponSlot = 1;
+    // --- arma: nomes/slots por weapontype_t (0..8), lidos do engine ---
     private final String[] WNAME = { "SOCO", "PISTOLA", "ESCOPETA", "METRA.",
-                                     "ROCKET", "PLASMA", "BFG" };
+                                     "ROCKET", "PLASMA", "BFG", "SERRA", "SUPER" };
+    private final int[] WSLOT = { 1, 2, 3, 4, 5, 6, 7, 1, 3 };   // nº exibido (ARMS)
 
-    // Troca de arma: manda o dígito 1..7 (= key_weapon1..7 do Doom) como um tap.
+    // Troca de arma direto no engine (nativeWeaponCycle): pula p/ a próxima
+    // arma possuída, sem passar por teclas. O selo mostra a arma REAL.
     private void cycleWeapon(int dir) {
-        weaponSlot += dir;
-        if (weaponSlot > 7) weaponSlot = 1;
-        if (weaponSlot < 1) weaponSlot = 7;
-        int key = '0' + weaponSlot;            // '1'..'7' = 0x31..0x37
-        DoomNative.nativeKey(true, key);
-        DoomNative.nativeKey(false, key);
+        DoomNative.nativeWeaponCycle(dir);
     }
 
     private static int lighten(int c, float f) {
@@ -291,14 +287,16 @@ public class DoomView extends SurfaceView
         cp.setStrokeWidth(Math.max(2f, fbr * 0.05f));
         cp.setColor(lighten(fbBase[2], 0.15f) & 0x88FFFFFF | 0x88000000);
         cv.drawCircle(diamCx, diamCy, br, cp);
+        int wp = DoomNative.nativeGetWeapon();
+        if (wp < 0 || wp >= WNAME.length) wp = 0;
         cp.setStyle(Paint.Style.FILL);
         cp.setTextSize(ns * 1.3f);
         cp.setColor(0xFFFFFFFF);
-        String num = String.valueOf(weaponSlot);
+        String num = String.valueOf(WSLOT[wp]);
         cv.drawText(num, diamCx - cp.measureText(num) / 2, diamCy + ns * 0.1f, cp);
         cp.setTextSize(ns * 0.6f);
         cp.setColor(0xFFBFC4D0);
-        String nm = WNAME[weaponSlot - 1];
+        String nm = WNAME[wp];
         cv.drawText(nm, diamCx - cp.measureText(nm) / 2, diamCy + br * 0.62f, cp);
         cp.setTextSize(ns);
 
