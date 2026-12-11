@@ -1658,7 +1658,14 @@ static void *I_OPL_RegisterSong(void *data, int len)
     // MUS files begin with "MUS"
     // Reject anything which doesnt have this signature
 
-    filename = M_TempFile("doom.mid");
+    // Android não tem /tmp gravável (M_TempFile cai em "/tmp" no Unix).
+    // Grava o MIDI temporário no diretório de trabalho do app, que o
+    // nativeInit torna gravável via chdir(work) + setenv("HOME", work).
+    {
+        const char *home = getenv("HOME");
+        filename = M_StringJoin(home != NULL ? home : ".", DIR_SEPARATOR_S,
+                                "doom.mid", NULL);
+    }
 
     if (IsMid(data, len) && len < MAXMIDLENGTH)
     {
