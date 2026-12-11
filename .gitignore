@@ -8,6 +8,7 @@ local.properties
 # Artefatos grandes / não redistribuíveis aqui:
 app/src/main/cpp/doomgeneric/
 app/src/main/assets/doom1.wad
+payload-build/
 
 # Fase 2: payload gerado pelo tools/build-payload.sh
 out/

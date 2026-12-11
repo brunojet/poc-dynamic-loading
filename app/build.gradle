@@ -22,9 +22,24 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    // Release assinado com a debug key só p/ a PoC instalar no emulador/device
+    // sem precisar de um keystore próprio. NÃO use isto em produção.
+    signingConfigs {
+        debugkey {
+            storeFile file("${System.properties['user.home']}/.android/debug.keystore")
+            storePassword 'android'
+            keyAlias 'androiddebugkey'
+            keyPassword 'android'
+        }
+    }
+
     buildTypes {
+        debug {
+            // debug é auto-assinado pela debug key; nada a declarar.
+        }
         release {
             minifyEnabled false
+            signingConfig signingConfigs.debugkey
         }
     }
 }

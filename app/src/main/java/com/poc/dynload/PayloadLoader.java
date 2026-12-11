@@ -1,10 +1,14 @@
 package com.poc.dynload;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Build;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -39,9 +43,18 @@ import dalvik.system.DexClassLoader;
  */
 public final class PayloadLoader {
 
-    // CDN (S3 privado + CloudFront). O arquivo é o mesmo payload.enc da fase 2.
+    // CDN (S3 privado + CloudFront). payload.enc = glue(dex) + .so por ABI.
     private static final String PAYLOAD_URL =
             "https://cdn.brunojet.com.br/doom/payload.enc";
+    // O WAD (dados do jogo) também vem da CDN — o APK não leva assets.
+    private static final String WAD_URL =
+            "https://cdn.brunojet.com.br/doom/doom1.wad";
+
+    /** Feedback de progresso p/ a UI (fases e bytes baixados). */
+    public interface Progress {
+        void onPhase(String msg);
+        void onBytes(long read, long total);
+    }
 
     // AES-256-CBC, sem salt (combina com `openssl enc -nosalt -K .. -iv ..`)
     private static final byte[] KEY = hex(
@@ -50,15 +63,45 @@ public final class PayloadLoader {
 
     private PayloadLoader() {}
 
-    public static GamePayload load(Context ctx) throws Exception {
+    public static GamePayload load(Context ctx, Progress p) throws Exception {
+        // Cache por VERSÃO do APK: só rebaixa quando a versão muda (ex.: novo
+        // release aponta p/ um payload novo). Enquanto a versão for a mesma,
+        // reaproveita o que já está em disco — nada de rede.
+        long version = appVersion(ctx);
+        SharedPreferences sp = ctx.getSharedPreferences("payload", Context.MODE_PRIVATE);
+        boolean sameVersion = sp.getLong("apk_version", Long.MIN_VALUE) == version;
+
         File work = new File(ctx.getCodeCacheDir(), "payload");
         deleteDir(work);
         work.mkdirs();
 
-        // 1) baixa da CDN e decripta (fase 2 fazia readAsset aqui)
-        byte[] zip = decrypt(download(PAYLOAD_URL));
+        // 1) payload.enc (motor + glue): baixa da CDN, com cache por versão
+        File encCache = new File(ctx.getCacheDir(), "payload.enc");
+        byte[] enc;
+        if (sameVersion && encCache.exists() && encCache.length() > 0) {
+            phase(p, "Motor em cache (v" + version + ")");
+            enc = readFile(encCache);
+        } else {
+            phase(p, "Baixando motor da CDN…");
+            enc = download(PAYLOAD_URL, p);
+            writeAll(encCache, enc);
+        }
 
-        // 2) extrai
+        // 2) WAD (dados): também da CDN -> filesDir/doom1.wad. O DoomView do
+        //    glue acha o WAD AQUI (guard if(!exists)) e NÃO toca em assets:
+        //    por isso o APK pode não ter assets nenhum.
+        File wad = new File(ctx.getFilesDir(), "doom1.wad");
+        if (!(sameVersion && wad.exists() && wad.length() > 0)) {
+            phase(p, "Baixando WAD da CDN…");
+            writeAll(wad, download(WAD_URL, p));
+        }
+
+        // payload + WAD ok -> grava a versão (só agora, p/ não marcar pela metade)
+        sp.edit().putLong("apk_version", version).apply();
+
+        // 3) decripta e extrai o payload
+        phase(p, "Descriptografando…");
+        byte[] zip = decrypt(enc);
         unzip(zip, work);
 
         // 3) escolhe a .so da ABI e deixa no dir com o nome libdoomgeneric.so
@@ -103,9 +146,9 @@ public final class PayloadLoader {
         return c.doFinal(in);
     }
 
-    // Baixa o payload da CDN por HTTPS. É chamado FORA da UI thread
+    // Baixa da CDN por HTTPS, reportando bytes. É chamado FORA da UI thread
     // (MenuActivity faz o load num Thread) — senão: NetworkOnMainThreadException.
-    private static byte[] download(String urlStr) throws IOException {
+    private static byte[] download(String urlStr, Progress p) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         conn.setConnectTimeout(15000);
         conn.setReadTimeout(30000);
@@ -116,11 +159,47 @@ public final class PayloadLoader {
             if (code != HttpURLConnection.HTTP_OK) {
                 throw new IOException("CDN HTTP " + code + " em " + urlStr);
             }
+            long total = conn.getContentLengthLong();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(
+                    total > 0 ? (int) total : 1 << 20);
             try (InputStream in = conn.getInputStream()) {
-                return readAll(in);
+                byte[] buf = new byte[1 << 16];
+                long read = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    bos.write(buf, 0, n);
+                    read += n;
+                    if (p != null) p.onBytes(read, total);
+                }
             }
+            return bos.toByteArray();
         } finally {
             conn.disconnect();
+        }
+    }
+
+    private static void phase(Progress p, String msg) {
+        if (p != null) p.onPhase(msg);
+    }
+
+    private static long appVersion(Context ctx) {
+        try {
+            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
+            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        } catch (PackageManager.NameNotFoundException e) {
+            return -1L;
+        }
+    }
+
+    private static byte[] readFile(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            return readAll(in);
+        }
+    }
+
+    private static void writeAll(File f, byte[] data) throws IOException {
+        try (OutputStream os = new FileOutputStream(f)) {
+            os.write(data);
         }
     }
 
