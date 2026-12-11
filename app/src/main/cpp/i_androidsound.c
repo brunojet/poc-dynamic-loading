@@ -1,8 +1,9 @@
 // Módulo de SOM (efeitos) para Android via AAudio, SEM SDL. Substitui o
 // i_dummysound.c: implementa DG_sound_module com mixagem própria de 16 canais
-// e saída por AAudio. A MÚSICA (DG_music_module) é um no-op SEGURO (fica muda)
-// — MIDI/OPL é follow-up. Requer -DFEATURE_SOUND (senão o i_sound.c nem monta
-// o sound_modules[]) e -laaudio.
+// e saída por AAudio. A MÚSICA é OPL3 autêntico: DG_music_module vem do
+// i_oplmusic.c (music/), e o emulador Nuked-OPL3 é renderizado aqui, somado
+// por cima dos SFX, via OPL_Android_FillBuffer(). Requer -DFEATURE_SOUND
+// (senão o i_sound.c nem monta o sound_modules[]) e -laaudio.
 //
 // Carga do lump DMX (igual ao i_sdlsound.c): header 8 bytes
 //   [0]=0x03 [1]=0x00  [2..3]=samplerate LE16  [4..7]=length LE32
@@ -23,6 +24,10 @@
 #include "z_zone.h"
 #include "deh_str.h"
 #include "m_misc.h"
+#include "opl_android.h"
+
+// Definido no i_sound.c; aqui alinhamos ao rate real do AAudio p/ a música OPL.
+extern int snd_samplerate;
 
 #define LOGS(...) __android_log_print(ANDROID_LOG_INFO, "doomsnd", __VA_ARGS__)
 #define NUM_CHANNELS 16
@@ -74,6 +79,8 @@ static aaudio_data_callback_result_t mix_cb(AAudioStream *s, void *ud,
         out[f * 2 + 1] = (int16_t) r;
     }
     pthread_mutex_unlock(&snd_lock);
+    // Música OPL (tem mutexes próprios) somada por cima dos SFX já em `out`.
+    OPL_Android_FillBuffer(out, numFrames);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
@@ -159,6 +166,7 @@ static boolean I_AND_Init(boolean sfx_prefix) {
 
     mixer_freq = AAudioStream_getSampleRate(stream);
     if (mixer_freq <= 0) mixer_freq = 44100;
+    snd_samplerate = mixer_freq;  // música OPL usa o mesmo rate do AAudio
     AAudioStream_requestStart(stream);
     sound_initialized = true;
     LOGS("AAudio ok, rate=%d ch=2 i16", mixer_freq);
@@ -242,30 +250,5 @@ sound_module_t DG_sound_module = {
     I_AND_CacheSounds,
 };
 
-// ------- música: no-op SEGURO (fica muda). Todas as funções existem para
-// não haver chamada a ponteiro nulo em I_InitMusic/I_SetMusicVolume/etc. -------
-static boolean Mus_Init(void) { return true; }
-static void Mus_Shutdown(void) {}
-static void Mus_SetVolume(int v) { (void) v; }
-static void Mus_Pause(void) {}
-static void Mus_Resume(void) {}
-static void *Mus_Register(void *d, int l) { (void) d; (void) l; return NULL; }
-static void Mus_Unregister(void *h) { (void) h; }
-static void Mus_Play(void *h, boolean loop) { (void) h; (void) loop; }
-static void Mus_Stop(void) {}
-static boolean Mus_Playing(void) { return false; }
-
-music_module_t DG_music_module = {
-    NULL, 0,
-    Mus_Init,
-    Mus_Shutdown,
-    Mus_SetVolume,
-    Mus_Pause,
-    Mus_Resume,
-    Mus_Register,
-    Mus_Unregister,
-    Mus_Play,
-    Mus_Stop,
-    Mus_Playing,
-    NULL,  // Poll (é null-checked no i_sound.c)
-};
+// A MÚSICA (DG_music_module) agora é definida no i_oplmusic.c (OPL3 autêntico).
+// O emulador Nuked-OPL3 é renderizado no mix_cb acima via OPL_Android_FillBuffer.
