@@ -7,6 +7,8 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -20,12 +22,14 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 /**
- * Idêntico ao DoomView da fase 1, com duas adições:
- *  - implements GamePayload (contrato com o loader)
- *  - getView() retornando a própria SurfaceView
+ * Glue do payload. Controles:
+ *  - Joystick analógico redondo (esquerda): arraste o dedo dentro do círculo
+ *    e a direção é ajustada como num controle de Xbox/PS (8 direções).
+ *  - 4 botões em diamante (direita): FIRE / USE / OK(Enter) / ESC.
+ *  - Gamepad (Xbox com fio/BT): botões via KeyEvent, analógicos/dpad/gatilhos
+ *    via MotionEvent — tudo mapeado p/ as mesmas teclas do Doom.
  *
- * O WAD aqui vem dos assets do APK (fase 2). Se quiser o WAD também no
- * payload, troque prepareWad() por uma extração do dir do payload.
+ * Nada disso toca na .so: só usamos DoomNative.nativeKey(down, doomKey).
  */
 public class DoomView extends SurfaceView
         implements SurfaceHolder.Callback, Runnable, GamePayload {
@@ -44,7 +48,9 @@ public class DoomView extends SurfaceView
         super(c);
         getHolder().addCallback(this);
         setFocusable(true);
+        setFocusableInTouchMode(true);   // p/ receber eventos do gamepad
         paint.setFilterBitmap(false);
+        cp.setAntiAlias(true);
         Arrays.fill(pointerKey, -1);
     }
 
@@ -52,6 +58,7 @@ public class DoomView extends SurfaceView
 
     @Override public void surfaceCreated(SurfaceHolder h) {
         running = true;
+        requestFocus();
         thread = new Thread(this, "doom-loop");
         thread.start();
     }
@@ -121,67 +128,149 @@ public class DoomView extends SurfaceView
         dst.set(x, y, x + dw, y + dh);
     }
 
-    // ---- controles de toque (demo) ----
-    private final RectF rUp = new RectF(), rDown = new RectF(), rLeft = new RectF(), rRight = new RectF(),
-            rFire = new RectF(), rUse = new RectF(), rEnter = new RectF(), rEsc = new RectF();
+    // ===================== CONTROLES =====================
     private final Paint cp = new Paint();
-    private final int[] pointerKey = new int[16];
+    private final int[] pointerKey = new int[16];   // id -> doomKey (botões)
+
+    // --- joystick analógico (esquerda) ---
+    private float jcx, jcy, jbr, jtr;   // centro, raio da base, raio do thumb
+    private float jdx, jdy;             // deslocamento do thumb (desenho)
+    private int joyId = -1;             // ponteiro que controla o joystick
+    private static final float DEADZONE = 0.30f;
+
+    // --- 4 botões em diamante (direita) ---
+    private final float[] fbx = new float[4], fby = new float[4];
+    private float fbr;
+    private final int[] fbKey = { DoomNative.KEY_FIRE, DoomNative.KEY_USE,
+                                  DoomNative.KEY_ENTER, DoomNative.KEY_ESC };
+    private final String[] fbLabel = { "FIRE", "USE", "OK", "ESC" };
+    // cores por botão (A/B/X/Y vibe)
+    private final int[] fbColor = { 0xCCE53935, 0xCC43A047, 0xCC1E88E5, 0xCCFDD835 };
 
     private void layoutControls(int w, int h) {
         float u = Math.min(w, h) / 8f;
-        float bx = u * 0.6f, by = h - u * 3.4f;
-        rUp.set(bx + u, by, bx + 2 * u, by + u);
-        rDown.set(bx + u, by + 2 * u, bx + 2 * u, by + 3 * u);
-        rLeft.set(bx, by + u, bx + u, by + 2 * u);
-        rRight.set(bx + 2 * u, by + u, bx + 3 * u, by + 2 * u);
-        float fx = w - u * 3.4f, fy = h - u * 2.8f;
-        rFire.set(fx, fy, fx + 1.6f * u, fy + 1.6f * u);
-        rUse.set(fx + 1.8f * u, fy + 0.3f * u, fx + 3.0f * u, fy + 1.5f * u);
-        rEnter.set(w - 2.2f * u, 0.3f * u, w - 1.2f * u, 1.1f * u);
-        rEsc.set(w - 1.1f * u, 0.3f * u, w - 0.3f * u, 1.1f * u);
-        cp.setTextSize(u * 0.32f);
-        cp.setAntiAlias(true);
+
+        // Joystick: base no canto inferior esquerdo.
+        jbr = u * 1.7f;
+        jtr = u * 0.8f;
+        jcx = jbr + u * 0.5f;
+        jcy = h - jbr - u * 0.5f;
+        jdx = jdy = 0;
+
+        // Diamante de 4 botões no canto inferior direito.
+        fbr = u * 0.82f;
+        float cx = w - (fbr + u * 1.4f);
+        float cy = h - (fbr + u * 1.4f);
+        float d  = fbr * 1.7f;
+        // 0=FIRE (baixo), 1=USE (direita), 2=OK (topo), 3=ESC (esquerda)
+        fbx[0] = cx;      fby[0] = cy + d;
+        fbx[1] = cx + d;  fby[1] = cy;
+        fbx[2] = cx;      fby[2] = cy - d;
+        fbx[3] = cx - d;  fby[3] = cy;
+
+        cp.setTextSize(u * 0.3f);
     }
 
     private void drawControls(Canvas cv) {
+        // base do joystick
+        cp.setStyle(Paint.Style.STROKE);
+        cp.setStrokeWidth(Math.max(3f, jbr * 0.04f));
+        cp.setColor(0x55FFFFFF);
+        cv.drawCircle(jcx, jcy, jbr, cp);
+        // thumb
         cp.setStyle(Paint.Style.FILL);
-        cp.setColor(0x40FFFFFF);
-        for (RectF r : new RectF[]{rUp, rDown, rLeft, rRight, rFire, rUse, rEnter, rEsc})
-            cv.drawRoundRect(r, 8, 8, cp);
-        cp.setColor(0xFFFFFFFF);
-        label(cv, rUp, "▲"); label(cv, rDown, "▼");
-        label(cv, rLeft, "◄"); label(cv, rRight, "►");
-        label(cv, rFire, "FIRE"); label(cv, rUse, "USE");
-        label(cv, rEnter, "OK"); label(cv, rEsc, "ESC");
+        cp.setColor(0x66FFFFFF);
+        cv.drawCircle(jcx + jdx, jcy + jdy, jtr, cp);
+        cp.setStyle(Paint.Style.STROKE);
+        cp.setColor(0xAAFFFFFF);
+        cv.drawCircle(jcx + jdx, jcy + jdy, jtr, cp);
+
+        // 4 botões
+        for (int i = 0; i < 4; i++) {
+            cp.setStyle(Paint.Style.FILL);
+            cp.setColor(fbColor[i]);
+            cv.drawCircle(fbx[i], fby[i], fbr, cp);
+            cp.setStyle(Paint.Style.STROKE);
+            cp.setColor(0x80000000);
+            cv.drawCircle(fbx[i], fby[i], fbr, cp);
+            cp.setStyle(Paint.Style.FILL);
+            cp.setColor(0xFFFFFFFF);
+            float tw = cp.measureText(fbLabel[i]);
+            cv.drawText(fbLabel[i], fbx[i] - tw / 2, fby[i] + cp.getTextSize() / 3, cp);
+        }
     }
 
-    private void label(Canvas cv, RectF r, String s) {
-        float tw = cp.measureText(s);
-        cv.drawText(s, r.centerX() - tw / 2, r.centerY() + cp.getTextSize() / 3, cp);
+    private boolean inJoystick(float x, float y) {
+        float dx = x - jcx, dy = y - jcy;
+        return dx * dx + dy * dy <= (jbr * 1.35f) * (jbr * 1.35f);
     }
 
-    private int keyAt(float x, float y) {
-        if (rUp.contains(x, y))    return DoomNative.KEY_UP;
-        if (rDown.contains(x, y))  return DoomNative.KEY_DOWN;
-        if (rLeft.contains(x, y))  return DoomNative.KEY_LEFT;
-        if (rRight.contains(x, y)) return DoomNative.KEY_RIGHT;
-        if (rFire.contains(x, y))  return DoomNative.KEY_FIRE;
-        if (rUse.contains(x, y))   return DoomNative.KEY_USE;
-        if (rEnter.contains(x, y)) return DoomNative.KEY_ENTER;
-        if (rEsc.contains(x, y))   return DoomNative.KEY_ESC;
+    private int faceKeyAt(float x, float y) {
+        for (int i = 0; i < 4; i++) {
+            float dx = x - fbx[i], dy = y - fby[i];
+            if (dx * dx + dy * dy <= fbr * fbr) return fbKey[i];
+        }
         return -1;
     }
 
+    // Atualiza o thumb e traduz o vetor em direções (8-way) -> teclas do Doom.
+    private void updateJoystick(float x, float y) {
+        float dx = x - jcx, dy = y - jcy;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > jbr) { dx = dx / len * jbr; dy = dy / len * jbr; }
+        jdx = dx; jdy = dy;
+        float nx = dx / jbr, ny = dy / jbr;   // -1..1
+        boolean up    = ny < -DEADZONE;
+        boolean down  = ny >  DEADZONE;
+        boolean left  = nx < -DEADZONE;
+        boolean right = nx >  DEADZONE;
+        setTouchDir(up, down, left, right);
+    }
+
+    // ---- direção combinada (touch + gamepad) -> arrows ----
+    private boolean tUp, tDown, tLeft, tRight;   // touch
+    private boolean gUp, gDown, gLeft, gRight;   // gamepad
+    private boolean curUp, curDown, curLeft, curRight;
+
+    private void setTouchDir(boolean u, boolean d, boolean l, boolean r) {
+        tUp = u; tDown = d; tLeft = l; tRight = r; applyDir();
+    }
+    private void setPadDir(boolean u, boolean d, boolean l, boolean r) {
+        gUp = u; gDown = d; gLeft = l; gRight = r; applyDir();
+    }
+    private void applyDir() {
+        boolean u = tUp || gUp, d = tDown || gDown, l = tLeft || gLeft, r = tRight || gRight;
+        if (u != curUp)    { DoomNative.nativeKey(u, DoomNative.KEY_UP);    curUp = u; }
+        if (d != curDown)  { DoomNative.nativeKey(d, DoomNative.KEY_DOWN);  curDown = d; }
+        if (l != curLeft)  { DoomNative.nativeKey(l, DoomNative.KEY_LEFT);  curLeft = l; }
+        if (r != curRight) { DoomNative.nativeKey(r, DoomNative.KEY_RIGHT); curRight = r; }
+    }
+
+    // ===================== TOQUE =====================
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex();
                 int id = e.getPointerId(i);
-                int k = keyAt(e.getX(i), e.getY(i));
-                if (id < pointerKey.length) {
-                    pointerKey[id] = k;
-                    if (k >= 0) DoomNative.nativeKey(true, k);
+                float x = e.getX(i), y = e.getY(i);
+                if (joyId == -1 && inJoystick(x, y)) {
+                    joyId = id;
+                    updateJoystick(x, y);
+                } else {
+                    int k = faceKeyAt(x, y);
+                    if (id < pointerKey.length) {
+                        pointerKey[id] = k;
+                        if (k >= 0) DoomNative.nativeKey(true, k);
+                    }
+                }
+                break;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    if (e.getPointerId(i) == joyId) {
+                        updateJoystick(e.getX(i), e.getY(i));
+                    }
                 }
                 break;
             }
@@ -189,7 +278,11 @@ public class DoomView extends SurfaceView
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex();
                 int id = e.getPointerId(i);
-                if (id < pointerKey.length) {
+                if (id == joyId) {
+                    joyId = -1;
+                    jdx = jdy = 0;
+                    setTouchDir(false, false, false, false);
+                } else if (id < pointerKey.length) {
                     int k = pointerKey[id];
                     if (k >= 0) DoomNative.nativeKey(false, k);
                     pointerKey[id] = -1;
@@ -197,6 +290,8 @@ public class DoomView extends SurfaceView
                 break;
             }
             case MotionEvent.ACTION_CANCEL: {
+                joyId = -1; jdx = jdy = 0;
+                setTouchDir(false, false, false, false);
                 for (int id = 0; id < pointerKey.length; id++) {
                     int k = pointerKey[id];
                     if (k >= 0) { DoomNative.nativeKey(false, k); pointerKey[id] = -1; }
@@ -206,4 +301,82 @@ public class DoomView extends SurfaceView
         }
         return true;
     }
+
+    // ===================== GAMEPAD (Xbox) =====================
+    private static boolean isGamepad(int source) {
+        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }
+
+    // Botão do gamepad -> doomKey (-1 = não tratado).
+    private static int mapPadButton(int keyCode) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_BUTTON_A:
+            case KeyEvent.KEYCODE_BUTTON_R1:
+            case KeyEvent.KEYCODE_BUTTON_R2: return DoomNative.KEY_FIRE;
+            case KeyEvent.KEYCODE_BUTTON_X:
+            case KeyEvent.KEYCODE_BUTTON_L1:
+            case KeyEvent.KEYCODE_BUTTON_L2: return DoomNative.KEY_USE;
+            case KeyEvent.KEYCODE_BUTTON_Y:
+            case KeyEvent.KEYCODE_BUTTON_START: return DoomNative.KEY_ENTER;
+            case KeyEvent.KEYCODE_BUTTON_B:
+            case KeyEvent.KEYCODE_BUTTON_SELECT:
+            case KeyEvent.KEYCODE_BACK: return DoomNative.KEY_ESC;
+            case KeyEvent.KEYCODE_DPAD_UP: return DoomNative.KEY_UP;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return DoomNative.KEY_DOWN;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return DoomNative.KEY_LEFT;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return DoomNative.KEY_RIGHT;
+            default: return -1;
+        }
+    }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent e) {
+        if (isGamepad(e.getSource()) && e.getRepeatCount() == 0) {
+            int k = mapPadButton(keyCode);
+            if (k >= 0) { DoomNative.nativeKey(true, k); return true; }
+        }
+        return super.onKeyDown(keyCode, e);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent e) {
+        if (isGamepad(e.getSource())) {
+            int k = mapPadButton(keyCode);
+            if (k >= 0) { DoomNative.nativeKey(false, k); return true; }
+        }
+        return super.onKeyUp(keyCode, e);
+    }
+
+    private float axis(MotionEvent e, int a) {
+        float v = e.getAxisValue(a);
+        return Math.abs(v) < 0.25f ? 0f : v;   // deadzone do gamepad
+    }
+
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (e.getActionMasked() == MotionEvent.ACTION_MOVE && isGamepad(e.getSource())) {
+            // analógico esquerdo + hat (dpad analógico)
+            float x = axis(e, MotionEvent.AXIS_X);
+            float y = axis(e, MotionEvent.AXIS_Y);
+            float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X);
+            float hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
+            if (x == 0) x = hx;
+            if (y == 0) y = hy;
+            // analógico direito -> virar também
+            float rz = axis(e, MotionEvent.AXIS_Z);
+            if (rz != 0) x = rz;
+            boolean up    = y < -DEADZONE;
+            boolean down  = y >  DEADZONE;
+            boolean left  = x < -DEADZONE;
+            boolean right = x >  DEADZONE;
+            setPadDir(up, down, left, right);
+            // gatilho direito -> FIRE
+            float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER),
+                                e.getAxisValue(MotionEvent.AXIS_GAS));
+            boolean fire = rt > 0.5f;
+            if (fire != padFire) { DoomNative.nativeKey(fire, DoomNative.KEY_FIRE); padFire = fire; }
+            return true;
+        }
+        return super.onGenericMotionEvent(e);
+    }
+
+    private boolean padFire;
 }
