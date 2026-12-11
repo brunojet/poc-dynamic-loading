@@ -14,7 +14,13 @@
 #include "doomgeneric/doomgeneric.h"
 #include "doomgeneric/doomstat.h"   // players[], consoleplayer, readyweapon
 
+// Logs desligados por padrao (release limpo, sem nada no logcat).
+// Para depurar, compile com -DDOOM_LOG que religa LOG() e o stdio logger.
+#ifdef DOOM_LOG
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "doomgeneric", __VA_ARGS__)
+#else
+#define LOG(...) ((void) 0)
+#endif
 
 #define RESX DOOMGENERIC_RESX
 #define RESY DOOMGENERIC_RESY
@@ -35,6 +41,7 @@ static uint64_t now_ms(void) {
 static uint64_t s_start = 0;
 
 // Redireciona stdout/stderr (printf do Doom, I_Error) para o logcat.
+#ifdef DOOM_LOG
 static int s_pfd[2];
 static void *stdio_logger(void *arg) {
     (void) arg;
@@ -57,6 +64,9 @@ static void start_stdio_logger(void) {
     pthread_create(&t, NULL, stdio_logger, NULL);
     pthread_detach(t);
 }
+#else
+static void start_stdio_logger(void) {}   // no-op em release
+#endif
 
 // ------------------- callbacks exigidos pelo doomgeneric -------------------
 

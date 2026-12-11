@@ -10,8 +10,8 @@ android {
         applicationId "com.poc.dynload"
         minSdk 26            // 26+ já libera InMemoryDexClassLoader p/ a fase 2
         targetSdk 35
-        versionCode 9
-        versionName "1.8"
+        versionCode 10
+        versionName "1.9"
 
         // A .so É compilada aqui (NDK) p/ gerar libdoomgeneric-<abi>.so que o
         // tools/build-payload.sh empacota no payload.enc da CDN. Mas ela é
@@ -61,7 +61,12 @@ android {
             // debug é auto-assinado pela debug key; nada a declarar.
         }
         release {
-            minifyEnabled false
+            // Ofuscacao maxima: R8 em modo optimize renomeia/encolhe/inlina tudo
+            // do APK, menos o que as regras de keep preservam (so o contrato
+            // GamePayload, que o glue baixado da CDN usa por nome).
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'),
+                    'proguard-rules.pro'
             signingConfig signingConfigs.debugkey
         }
     }

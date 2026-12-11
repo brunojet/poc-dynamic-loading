@@ -25,8 +25,16 @@ javac -source 17 -target 17 -encoding UTF-8 \
   payload-src/com/poc/dynload/DoomNative.java \
   payload-src/com/poc/dynload/DoomView.java
 
-echo "[2/6] dex (só DoomNative + DoomView; GamePayload fica no app)"
-"$BUILD_TOOLS/d8" --min-api 26 --output out \
+echo "[2/6] dex OFUSCADO via R8 (só DoomNative + DoomView; GamePayload fica no app)"
+# R8 (embutido no d8.jar das build-tools) renomeia/inlina/encolhe tudo menos o
+# que tools/glue-proguard.pro preserva (DoomView p/ reflexao, DoomNative p/ JNI).
+# GamePayload vai no --classpath (resolvido, mas fora do dex: fica no APK).
+java -cp "$BUILD_TOOLS/lib/d8.jar" com.android.tools.r8.R8 \
+  --release --min-api 26 \
+  --lib "$PLATFORM" \
+  --classpath "$APP_CLASSES" \
+  --pg-conf tools/glue-proguard.pro \
+  --output out \
   out/classes/com/poc/dynload/DoomNative.class \
   out/classes/com/poc/dynload/DoomView*.class
 

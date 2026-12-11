@@ -29,7 +29,11 @@
 // Definido no i_sound.c; aqui alinhamos ao rate real do AAudio p/ a música OPL.
 extern int snd_samplerate;
 
+#ifdef DOOM_LOG
 #define LOGS(...) __android_log_print(ANDROID_LOG_INFO, "doomsnd", __VA_ARGS__)
+#else
+#define LOGS(...) ((void) 0)
+#endif
 #define NUM_CHANNELS 16
 
 typedef struct { int16_t *data; int len; } cached_sfx_t;
