@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
-# Gera o doom.json (manifesto da CDN) a partir dos bytes que ESTÃO na CDN.
-# Cada artefato recebe url + sha256 + size; o app baixa só o que o hash disser
-# que mudou. Rode depois de subir payload/WAD novos e suba o doom.json gerado.
+# Gera o manifesto de UM jogo (ex.: doom.json) a partir dos bytes que ESTÃO na
+# CDN. Cada artefato recebe url + sha256 + size; o app baixa só o que o hash
+# disser que mudou. Rode depois de subir payload/dados novos e suba o manifesto.
 #
 #   ./tools/make-manifest.sh > doom.json
 #   aws s3 cp doom.json s3://.../doom/doom.json --content-type application/json \
 #       --profile PowerUserAccess-845281339908
+#
+# Metadados de carga (ajuste por jogo):
+ENTRY="com.poc.dynload.DoomView"   # classe que implementa GamePayload
+LIB="doomgeneric"                  # nome base da .so (lib<LIB>.so)
+DATA="doom1.wad"                   # arquivo de dados (WAD/PAK/GRP)
+FULL="payload.enc"                 # payload completo (glue + .so) p/ cdn*
+GLUE="payload-glue.enc"            # payload só-glue p/ a variante embed
 set -euo pipefail
 
 BASE="https://cdn.brunojet.com.br/doom"
-ARTIFACTS=(payload.enc payload-glue.enc doom1.wad)
+ARTIFACTS=("$FULL" "$GLUE" "$DATA")
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
@@ -30,8 +37,12 @@ done
 
 cat <<EOF
 {
-  "schema": 1,
+  "schema": 2,
   "generated": "$(date -u +%Y-%m-%d)",
+  "entry": "$ENTRY",
+  "lib": "$LIB",
+  "data": "$DATA",
+  "payload": { "full": "$FULL", "glue": "$GLUE" },
   "artifacts": {$entries
   }
 }

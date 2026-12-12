@@ -22,12 +22,18 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import java.util.List;
+
 /**
- * Tela inicial (portrait) da PoC fase 3. O APK NÃO contém o jogo — nem código
- * (.so/classes), nem dados (WAD). Ao tocar em INICIAR, o PayloadLoader baixa
- * o motor (payload.enc) e o WAD da CDN, carrega via DexClassLoader e só então
- * a tela gira para landscape e o Doom aparece. Downloads ficam em cache por
- * versão do APK: trocou a versão, rebaixa; senão, abre na hora.
+ * Casca/launcher (portrait) da PoC. O APK NÃO contém jogo nenhum — nem código
+ * (.so/classes), nem dados (WAD/PAK/GRP). Ao abrir, baixa o catálogo da CDN e
+ * monta o MENU. Ao tocar num jogo, o PayloadLoader baixa o manifesto daquele
+ * jogo + só os artefatos que mudaram (cache por hash), carrega via
+ * DexClassLoader e só então a tela gira para landscape e o jogo aparece.
+ *
+ * O ponto da PoC: adicionar uma linha no catalog.json faz um jogo novo
+ * aparecer no menu — sem reinstalar, sem reassinar. O app aprovado é só um
+ * catálogo reconfigurável remotamente.
  */
 public class MenuActivity extends Activity {
 
@@ -39,19 +45,21 @@ public class MenuActivity extends Activity {
     private static final int TXT      = 0xFFF5F5F7;
     private static final int TXT_DIM  = 0xFF9A9AA6;
 
-    private Button start;
+    private LinearLayout list;      // onde entram os botões de jogo
     private TextView status;
     private ProgressBar bar;
+    private boolean loading;        // trava cliques durante uma carga
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         // Edge-to-edge: o gradiente preenche atrás das barras; o conteúdo é
-        // recuado pelos insets (ver buildUi) p/ o INICIAR não ficar sob a barra.
+        // recuado pelos insets (ver buildUi) p/ os botões não ficarem sob a barra.
         if (Build.VERSION.SDK_INT >= 30) {
             getWindow().setDecorFitsSystemWindows(false);
         }
         setContentView(buildUi());
+        loadCatalog();
     }
 
     private View buildUi() {
@@ -67,7 +75,7 @@ public class MenuActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Recua o conteúdo pela área das barras (status em cima, navegação
-        // embaixo) — assim o INICIAR nunca fica tapado pela barra inferior.
+        // embaixo) — assim os botões nunca ficam tapados pela barra inferior.
         root.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override public WindowInsets onApplyWindowInsets(View v, WindowInsets in) {
                 int l, t, r, b;
@@ -85,7 +93,7 @@ public class MenuActivity extends Activity {
 
         // emblema
         TextView badge = new TextView(this);
-        badge.setText("🎮");
+        badge.setText("🕹️");
         badge.setTextSize(46);
         badge.setGravity(Gravity.CENTER);
         GradientDrawable badgeBg = new GradientDrawable(
@@ -96,7 +104,7 @@ public class MenuActivity extends Activity {
 
         // título
         TextView title = new TextView(this);
-        title.setText("DynLoad PoC");
+        title.setText("DynLoad Arcade");
         title.setTextColor(TXT);
         title.setTextSize(31);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -107,7 +115,7 @@ public class MenuActivity extends Activity {
 
         // subtítulo
         TextView sub = new TextView(this);
-        sub.setText("O jogo não está dentro do APK.\nCódigo e dados são baixados da CDN ao iniciar.");
+        sub.setText("Nenhum jogo está dentro do APK.\nO menu e cada jogo são baixados da CDN.");
         sub.setTextColor(TXT_DIM);
         sub.setTextSize(15);
         sub.setGravity(Gravity.CENTER);
@@ -131,20 +139,25 @@ public class MenuActivity extends Activity {
 
         // espaçador flexível
         View spacer = new View(this);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        col.addView(spacer, spLp);
+        col.addView(spacer, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        // status (oculto até iniciar)
+        // lista de jogos (preenchida quando o catálogo chega)
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        col.addView(list, lp(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(0)));
+
+        // status (reaproveitado p/ catálogo e p/ carga do jogo)
         status = new TextView(this);
         status.setTextColor(TXT_DIM);
         status.setTextSize(14);
         status.setGravity(Gravity.CENTER);
         status.setVisibility(View.GONE);
         col.addView(status, lp(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(0)));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(12)));
 
-        // barra de progresso (oculta até iniciar)
+        // barra de progresso
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(100);
         bar.setVisibility(View.GONE);
@@ -152,30 +165,104 @@ public class MenuActivity extends Activity {
         bar.setProgressBackgroundTintList(ColorStateList.valueOf(0x22FFFFFF));
         col.addView(bar, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(6), dp(12)));
 
-        // botão INICIAR
-        start = new Button(this);
-        start.setText("INICIAR");
-        start.setAllCaps(true);
-        start.setTextColor(Color.WHITE);
-        start.setTextSize(17);
-        start.setTypeface(Typeface.DEFAULT_BOLD);
-        start.setLetterSpacing(0.10f);
-        start.setStateListAnimator(null);
-        GradientDrawable btnBg = new GradientDrawable(
-                GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ACCENT_A, ACCENT_B});
-        btnBg.setCornerRadius(dp(16));
-        start.setBackground(btnBg);
-        start.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { launch(); }
-        });
-        col.addView(start, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(58), dp(18)));
-
         return root;
     }
 
-    private void launch() {
-        start.setEnabled(false);
-        start.setAlpha(0.55f);
+    // -------- catálogo --------
+
+    private void loadCatalog() {
+        status.setVisibility(View.VISIBLE);
+        status.setText("Carregando catálogo…");
+        bar.setVisibility(View.VISIBLE);
+        bar.setIndeterminate(true);
+
+        new Thread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final List<PayloadLoader.GameEntry> games = PayloadLoader.fetchCatalog();
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { showCatalog(games); }
+                    });
+                } catch (final Throwable t) {
+                    t.printStackTrace();
+                    runOnUiThread(new Runnable() {
+                        @Override public void run() { catalogFailed(t); }
+                    });
+                }
+            }
+        }, "catalog").start();
+    }
+
+    private void showCatalog(List<PayloadLoader.GameEntry> games) {
+        status.setVisibility(View.GONE);
+        bar.setVisibility(View.GONE);
+        list.removeAllViews();
+        for (final PayloadLoader.GameEntry g : games) {
+            list.addView(gameButton(g));
+        }
+    }
+
+    private void catalogFailed(Throwable t) {
+        bar.setVisibility(View.GONE);
+        status.setText("Catálogo falhou: " + t);
+        // botão de retry
+        list.removeAllViews();
+        Button retry = styledButton("TENTAR DE NOVO", true);
+        retry.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { loadCatalog(); }
+        });
+        list.addView(retry);
+    }
+
+    // -------- um botão de jogo --------
+
+    private Button gameButton(final PayloadLoader.GameEntry g) {
+        if (!g.available) {
+            Button b = styledButton(g.name + "  ·  em breve", false);
+            b.setEnabled(false);
+            return b;
+        }
+        Button b = styledButton(g.name, true);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { launch(g); }
+        });
+        return b;
+    }
+
+    // Botão no estilo da PoC: gradiente (ativo) ou cinza achatado (indisponível).
+    private Button styledButton(String text, boolean active) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(true);
+        b.setTextColor(active ? Color.WHITE : TXT_DIM);
+        b.setTextSize(16);
+        b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setLetterSpacing(0.08f);
+        b.setStateListAnimator(null);
+        GradientDrawable bg;
+        if (active) {
+            bg = new GradientDrawable(
+                    GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ACCENT_A, ACCENT_B});
+        } else {
+            bg = new GradientDrawable();
+            bg.setColor(0x14FFFFFF);
+            bg.setStroke(dp(1), 0x22FFFFFF);
+        }
+        bg.setCornerRadius(dp(16));
+        b.setBackground(bg);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(56));
+        p.topMargin = dp(12);
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    // -------- carga de um jogo --------
+
+    private void launch(final PayloadLoader.GameEntry game) {
+        if (loading) return;
+        loading = true;
+        setButtonsEnabled(false);
         status.setVisibility(View.VISIBLE);
         status.setText("Conectando…");
         bar.setVisibility(View.VISIBLE);
@@ -184,9 +271,9 @@ public class MenuActivity extends Activity {
         new Thread(new Runnable() {
             @Override public void run() {
                 try {
-                    final GamePayload game = PayloadLoader.load(MenuActivity.this, progress);
+                    final GamePayload payload = PayloadLoader.load(MenuActivity.this, game, progress);
                     runOnUiThread(new Runnable() {
-                        @Override public void run() { showGame(game); }
+                        @Override public void run() { showGame(payload); }
                     });
                 } catch (final Throwable t) {
                     t.printStackTrace();
@@ -196,6 +283,14 @@ public class MenuActivity extends Activity {
                 }
             }
         }, "payload-load").start();
+    }
+
+    private void setButtonsEnabled(boolean en) {
+        for (int i = 0; i < list.getChildCount(); i++) {
+            View c = list.getChildAt(i);
+            c.setEnabled(en);
+            c.setAlpha(en ? 1f : 0.5f);
+        }
     }
 
     private final PayloadLoader.Progress progress = new PayloadLoader.Progress() {
@@ -263,11 +358,10 @@ public class MenuActivity extends Activity {
     }
 
     private void fail(Throwable t) {
+        loading = false;
         bar.setVisibility(View.GONE);
         status.setText("Falhou: " + t);
-        start.setEnabled(true);
-        start.setAlpha(1f);
-        start.setText("TENTAR DE NOVO");
+        setButtonsEnabled(true);
     }
 
     private int dp(float v) {

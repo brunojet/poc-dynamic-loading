@@ -3,6 +3,7 @@ package com.poc.dynload;
 import android.content.Context;
 import android.os.Build;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -15,6 +16,8 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -25,38 +28,50 @@ import javax.crypto.spec.SecretKeySpec;
 import dalvik.system.DexClassLoader;
 
 /**
- * O coração da PoC (fase 2): pega um ZIP encriptado, decripta, extrai e
- * EXECUTA código que não estava no classes.dex do APK.
+ * O coração da PoC: baixa código que não estava no classes.dex do APK,
+ * decripta, extrai e EXECUTA. O APK é só uma CASCA assinada — vitrine vazia.
  *
- * payload.enc  --decrypt-->  payload.zip  contendo:
- *     glue.jar                     (classes do jogo, em dex)
- *     libdoomgeneric-arm64-v8a.so
- *     libdoomgeneric-armeabi-v7a.so
- *     libdoomgeneric-x86_64.so
+ * TRÊS CAMADAS na CDN:
+ *   catalog.json  -> lista de jogos (nome + URL do manifesto de cada um)
+ *   <jogo>.json   -> manifesto do jogo: entry/lib/data + payload + sha256
+ *   payload.enc   -> ZIP encriptado: glue.jar (dex) + libNNN-<abi>.so
  *
- * FASE 3 (esta): o payload NÃO está no APK. É baixado da CDN em runtime.
+ * Fluxo: a casca baixa o catálogo, monta o menu, a pessoa escolhe; aí baixa
+ * o manifesto daquele jogo e SÓ os artefatos cujo sha256 mudou (o hash do
+ * arquivo em cache é a chave; serve também de verificação de integridade),
+ * decripta, carrega o dex e instancia a classe "entry" (que implementa
+ * GamePayload). Trocar de jogo baixa só o payload novo; o que repete, não.
  *
- * MANIFESTO (doom.json): em vez de rebaixar tudo quando a versão do APK muda,
- * o app consulta um manifesto na CDN que traz um sha256 por artefato. O hash
- * do arquivo em cache é a própria chave de cache: se bate com o manifesto, o
- * arquivo está atual e nada é baixado; se não bate (ou sumiu), baixa SÓ aquele
- * artefato. Resultado: trocar só o WAD não rebaixa o motor, e vice-versa.
- * O hash também serve de verificação de integridade do que veio da CDN.
+ * Variante "embed" (BuildConfig.EMBEDDED_SO): a .so vem assinada DENTRO do
+ * APK (caso do POS Positivo, que bloqueia .so externa mas não o dex); então
+ * baixa só o glue (payload.glue) e usa a .so do APK. As demais baixam o
+ * payload completo (payload.full), com a .so junto.
  *
  * Chave/IV abaixo são só ofuscação de demo — não é segurança de verdade,
  * e esse é justamente o ponto: o APK passou limpo na assinatura.
  */
 public final class PayloadLoader {
 
-    // Manifesto: lista cada artefato (url + sha256 + size). Baixado sempre
-    // (é minúsculo); decide o que realmente precisa descer.
-    private static final String MANIFEST_URL =
-            "https://cdn.brunojet.com.br/doom/doom.json";
+    // Catálogo: a lista de jogos. Mesma URL para todas as variantes.
+    private static final String CATALOG_URL =
+            "https://cdn.brunojet.com.br/doom/catalog.json";
 
     /** Feedback de progresso p/ a UI (fases e bytes baixados). */
     public interface Progress {
         void onPhase(String msg);
         void onBytes(long read, long total);
+    }
+
+    /** Uma entrada do catálogo (um jogo que a casca pode carregar). */
+    public static final class GameEntry {
+        public final String id;
+        public final String name;
+        public final boolean available;
+        public final String manifestUrl;
+        GameEntry(String id, String name, boolean available, String manifestUrl) {
+            this.id = id; this.name = name;
+            this.available = available; this.manifestUrl = manifestUrl;
+        }
     }
 
     // AES-256-CBC, sem salt (combina com `openssl enc -nosalt -K .. -iv ..`)
@@ -66,64 +81,83 @@ public final class PayloadLoader {
 
     private PayloadLoader() {}
 
-    public static GamePayload load(Context ctx, Progress p) throws Exception {
+    /** Baixa o catálogo e devolve a lista de jogos (chamar FORA da UI thread). */
+    public static List<GameEntry> fetchCatalog() throws Exception {
+        JSONObject cat = new JSONObject(new String(download(CATALOG_URL, null), "UTF-8"));
+        JSONArray games = cat.getJSONArray("games");
+        List<GameEntry> out = new ArrayList<>(games.length());
+        for (int i = 0; i < games.length(); i++) {
+            JSONObject g = games.getJSONObject(i);
+            out.add(new GameEntry(
+                    g.getString("id"),
+                    g.getString("name"),
+                    g.optBoolean("available", true),
+                    g.getString("manifest")));
+        }
+        return out;
+    }
+
+    /** Carrega um jogo do catálogo (chamar FORA da UI thread). */
+    public static GamePayload load(Context ctx, GameEntry game, Progress p) throws Exception {
         File work = new File(ctx.getCodeCacheDir(), "payload");
         deleteDir(work);
         work.mkdirs();
 
-        // 0) MANIFESTO: traz o sha256 esperado de cada artefato. É a fonte da
-        //    verdade — o que baixar e com que conteúdo.
+        // 0) MANIFESTO do jogo: diz como carregar (entry/lib/data), qual payload
+        //    usar e o sha256 esperado de cada artefato (fonte da verdade).
         phase(p, "Consultando manifesto…");
         JSONObject manifest = new JSONObject(
-                new String(download(MANIFEST_URL, null), "UTF-8"));
+                new String(download(game.manifestUrl, null), "UTF-8"));
         JSONObject arts = manifest.getJSONObject("artifacts");
+        String entry = manifest.getString("entry"); // classe que implementa GamePayload
+        String lib   = manifest.getString("lib");   // nome base da .so (lib<lib>.so)
+        String data  = manifest.getString("data");  // arquivo de dados (ex.: doom1.wad)
+        JSONObject payloads = manifest.getJSONObject("payload");
+        // embed: só o glue (a .so vem do APK); demais: payload completo (glue + .so)
+        String payloadKey = BuildConfig.EMBEDDED_SO
+                ? payloads.getString("glue")
+                : payloads.getString("full");
 
-        // 1) payload (motor + glue, ou só o glue na variante embed). O nome do
-        //    artefato/arquivo de cache vem do BuildConfig porque muda por
-        //    variante: cdn30/cdn26 usam payload.enc (glue + .so por ABI); embed
-        //    usa payload-glue.enc (só glue) e a .so que já vem DENTRO do APK.
-        String payloadUrl = BuildConfig.PAYLOAD_URL;
-        String encName = payloadUrl.substring(payloadUrl.lastIndexOf('/') + 1);
-        File encCache = new File(ctx.getCacheDir(), encName);
-        ensure(arts, encName, encCache, p, "motor");
+        // 1) payload (motor + glue, ou só o glue na embed): baixa só se o hash
+        //    do cache não bater com o manifesto; confere o sha256 do que veio.
+        File encCache = new File(ctx.getCacheDir(), payloadKey);
+        ensure(arts, payloadKey, encCache, p, "motor");
 
-        // 2) WAD (dados do jogo) -> filesDir/doom1.wad. O DoomView do glue acha
-        //    o WAD AQUI e NÃO toca em assets: por isso o APK pode não ter assets.
-        File wad = new File(ctx.getFilesDir(), "doom1.wad");
-        ensure(arts, "doom1.wad", wad, p, "WAD");
+        // 2) dados do jogo (WAD/PAK/GRP) -> filesDir/<data>. O glue acha o
+        //    arquivo AQUI (pelo nome que ele conhece) e NÃO toca em assets.
+        File dataFile = new File(ctx.getFilesDir(), data);
+        ensure(arts, data, dataFile, p, "dados");
 
         // 3) decripta e extrai o payload
         phase(p, "Descriptografando…");
         byte[] zip = decrypt(readFile(encCache));
         unzip(zip, work);
 
-        // 4) de onde vem a libdoomgeneric.so que o glue vai carregar:
-        //    - cdn30/cdn26: a .so veio NO payload; escolhe a ABI e deixa como
-        //      libdoomgeneric.so no work dir, que vira o librarySearchPath.
-        //    - embed: a .so já está DENTRO do APK (nativeLibraryDir), assinada;
-        //      não vem da CDN. É o caminho que roda em POS endurecido (Positivo),
-        //      que bloqueia carregar .so externa mas não o dex.
+        // 4) de onde vem a lib<lib>.so que o glue vai carregar:
+        //    - cdn*: veio NO payload; escolhe a ABI e deixa como lib<lib>.so no
+        //      work dir, que vira o librarySearchPath.
+        //    - embed: já está DENTRO do APK (nativeLibraryDir), assinada.
         String libSearchPath;
         if (BuildConfig.EMBEDDED_SO) {
             libSearchPath = ctx.getApplicationInfo().nativeLibraryDir;
         } else {
             String abi = Build.SUPPORTED_ABIS[0];
-            File soSrc = new File(work, "libdoomgeneric-" + abi + ".so");
+            File soSrc = new File(work, "lib" + lib + "-" + abi + ".so");
             if (!soSrc.exists()) {
-                throw new IOException("Sem .so para a ABI " + abi
+                throw new IOException("Sem .so (" + lib + ") para a ABI " + abi
                         + " (SUPPORTED_ABIS=" + java.util.Arrays.toString(Build.SUPPORTED_ABIS) + ")");
             }
-            File soDst = new File(work, "libdoomgeneric.so");
+            File soDst = new File(work, "lib" + lib + ".so");
             soDst.delete();
             soSrc.renameTo(soDst);
             libSearchPath = work.getAbsolutePath();
         }
-        // De propósito NÃO carregamos a .so aqui. A lib e a classe DoomNative
+        // De propósito NÃO carregamos a .so aqui. A lib e a classe nativa
         // precisam estar no MESMO classloader, senão os métodos nativos não
-        // resolvem (UnsatisfiedLinkError). Então o librarySearchPath do
-        // DexClassLoader aponta pra .so e o próprio payload faz System.loadLibrary.
+        // resolvem (UnsatisfiedLinkError). O librarySearchPath do DexClassLoader
+        // aponta pra .so e o próprio payload faz System.loadLibrary.
 
-        // 5) carrega o dex (glue.jar) e instancia a View por reflexão
+        // 5) carrega o dex (glue.jar) e instancia a classe "entry" por reflexão
         File jar = new File(work, "glue.jar");
         // Android 10+ recusa carregar um dex GRAVÁVEL (SecurityException:
         // "Writable dex file ... is not allowed"). "Bypass" documentado e
@@ -132,10 +166,10 @@ public final class PayloadLoader {
         DexClassLoader dcl = new DexClassLoader(
                 jar.getAbsolutePath(),
                 work.getAbsolutePath(),   // optimizedDir (ignorado em ART recente)
-                libSearchPath,            // acha libdoomgeneric.so (payload ou APK)
+                libSearchPath,            // acha lib<lib>.so (payload ou APK)
                 ctx.getClassLoader());    // pai = app, pra achar android.* e GamePayload
 
-        Class<?> cls = dcl.loadClass("com.poc.dynload.DoomView");
+        Class<?> cls = dcl.loadClass(entry);
         Object instance = cls.getConstructor(Context.class).newInstance(ctx);
         return (GamePayload) instance;
     }
@@ -144,9 +178,8 @@ public final class PayloadLoader {
 
     /**
      * Garante que {@code dest} tenha o conteúdo que o manifesto manda para
-     * {@code name}. O hash do arquivo em cache é a chave: se bate com o
-     * manifesto, não baixa nada; senão baixa só esse artefato, confere o
-     * sha256 do que veio (integridade) e grava.
+     * {@code name}. O hash do arquivo em cache é a chave: bate -> não baixa;
+     * difere ou sumiu -> baixa só esse artefato, confere o sha256 e grava.
      */
     private static void ensure(JSONObject arts, String name, File dest,
                                Progress p, String label) throws Exception {

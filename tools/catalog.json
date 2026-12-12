@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "title": "DynLoad Arcade",
+  "games": [
+    {
+      "id": "doom",
+      "name": "Doom",
+      "available": true,
+      "manifest": "https://cdn.brunojet.com.br/doom/doom.json"
+    },
+    {
+      "id": "quake1",
+      "name": "Quake",
+      "available": false,
+      "manifest": "https://cdn.brunojet.com.br/doom/quake_1.json"
+    },
+    {
+      "id": "duke3d",
+      "name": "Duke Nukem 3D",
+      "available": false,
+      "manifest": "https://cdn.brunojet.com.br/doom/duke_nukem-3d.json"
+    }
+  ]
+}

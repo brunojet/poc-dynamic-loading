@@ -1,6 +1,10 @@
 {
-  "schema": 1,
+  "schema": 2,
   "generated": "2026-12-12",
+  "entry": "com.poc.dynload.DoomView",
+  "lib": "doomgeneric",
+  "data": "doom1.wad",
+  "payload": { "full": "payload.enc", "glue": "payload-glue.enc" },
   "artifacts": {
     "payload.enc": {
       "url": "https://cdn.brunojet.com.br/doom/payload.enc",

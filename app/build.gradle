@@ -33,8 +33,9 @@ android {
         }
     }
 
-    // Habilita BuildConfig: o loader le por variante de onde vem a .so e qual
-    // payload baixar (ver productFlavors).
+    // Habilita BuildConfig: o loader le por variante de onde vem a .so
+    // (EMBEDDED_SO). Qual payload/jogo baixar nao fica mais aqui — vem do
+    // catalogo + manifesto por jogo na CDN (ver PayloadLoader).
     buildFeatures {
         buildConfig true
     }
@@ -54,21 +55,18 @@ android {
             minSdk 30
             targetSdk 35
             buildConfigField "boolean", "EMBEDDED_SO", "false"
-            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload.enc\""
         }
         cdn26 {
             dimension "dist"
             minSdk 26
             targetSdk 28
             buildConfigField "boolean", "EMBEDDED_SO", "false"
-            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload.enc\""
         }
         embed {
             dimension "dist"
             minSdk 30
             targetSdk 35
             buildConfigField "boolean", "EMBEDDED_SO", "true"
-            buildConfigField "String", "PAYLOAD_URL", "\"https://cdn.brunojet.com.br/doom/payload-glue.enc\""
         }
     }
 
