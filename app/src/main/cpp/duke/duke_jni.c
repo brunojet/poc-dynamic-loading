@@ -117,6 +117,13 @@ Java_com_poc_dynload_DukeNative_nativeGetWidth(JNIEnv *env, jclass c)  { (void)e
 JNIEXPORT jint JNICALL
 Java_com_poc_dynload_DukeNative_nativeGetHeight(JNIEnv *env, jclass c) { (void)env;(void)c; return yres > 0 ? yres : 0; }
 
+// 1 enquanto o jogo está num menu (ps[myconnectindex].gm & MODE_MENU).
+// Deixa o botão FIRE confirmar (Enter) nos menus sem precisar de um OK dedicado.
+extern int android_in_menu(void);
+JNIEXPORT jboolean JNICALL
+Java_com_poc_dynload_DukeNative_nativeInMenu(JNIEnv *env, jclass c)
+{ (void)env;(void)c; return android_in_menu() ? JNI_TRUE : JNI_FALSE; }
+
 JNIEXPORT jint JNICALL
 Java_com_poc_dynload_DukeNative_nativeRenderInto(JNIEnv *env, jclass c, jobject bmp)
 {

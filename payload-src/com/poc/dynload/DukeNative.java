@@ -43,4 +43,7 @@ final class DukeNative {
 
     /** Injeta um evento de tecla (scancode Build + ascii opcional). */
     static native void nativeKey(int down, int scancode, int ascii);
+
+    /** true enquanto o jogo está num menu (pro FIRE confirmar com Enter). */
+    static native boolean nativeInMenu();
 }

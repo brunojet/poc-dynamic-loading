@@ -49,6 +49,7 @@ for abi in $ABIS; do
   for f in $AUD;    do compile "$AUDIO/src/$f.c"  "aud_$f"; done
   compile "$ANDROID/androidlayer.c" "androidlayer"
   compile "$ANDROID/duke_jni.c"     "duke_jni"
+  compile "$ANDROID/duke_menuflag.c" "duke_menuflag"
   if [ $fail -ne 0 ]; then echo "[$abi] $fail compile failures"; overall=$((overall+1)); continue; fi
   "$CC" --target=$TGT -shared -fPIC -o "$ANDROID/out/libduke3d-$abi.so" "$OBJ"/*.o -landroid -llog -ljnigraphics -lm
   rc=$?
