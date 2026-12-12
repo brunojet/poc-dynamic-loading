@@ -17,7 +17,7 @@
     {
       "id": "duke3d",
       "name": "Duke Nukem 3D",
-      "available": false,
+      "available": true,
       "manifest": "https://cdn.brunojet.com.br/doom/duke_nukem-3d.json"
     }
   ]

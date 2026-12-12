@@ -13,3 +13,6 @@ payload-build/
 # Fase 2: payload gerado pelo tools/build-payload.sh
 out/
 app/src/main/assets/payload.enc
+
+# Payload do Duke gerado por tools/build-duke-payload.sh
+out-duke/
