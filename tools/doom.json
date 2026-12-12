@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "generated": "2026-12-12",
+  "artifacts": {
+    "payload.enc": {
+      "url": "https://cdn.brunojet.com.br/doom/payload.enc",
+      "sha256": "164f3765527192fe5da602bdd20a74cb04b9efb67fa03448cc86bab4d78bd982",
+      "size": 875600
+    },
+    "payload-glue.enc": {
+      "url": "https://cdn.brunojet.com.br/doom/payload-glue.enc",
+      "sha256": "6d64375c41ae2d2b96dc73f40a65fda81eaee6ced8b4aef7751876d29efe9094",
+      "size": 7504
+    },
+    "doom1.wad": {
+      "url": "https://cdn.brunojet.com.br/doom/doom1.wad",
+      "sha256": "7323bcc168c5a45ff10749b339960e98314740a734c30d4b9f3337001f9e703d",
+      "size": 28795076
+    }
+  }
+}

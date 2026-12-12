@@ -1,10 +1,9 @@
 package com.poc.dynload;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.os.Build;
+
+import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -15,6 +14,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -25,8 +25,8 @@ import javax.crypto.spec.SecretKeySpec;
 import dalvik.system.DexClassLoader;
 
 /**
- * O coração da PoC (fase 2): pega um ZIP encriptado embutido em assets,
- * decripta, extrai e EXECUTA código que não estava no classes.dex do APK.
+ * O coração da PoC (fase 2): pega um ZIP encriptado, decripta, extrai e
+ * EXECUTA código que não estava no classes.dex do APK.
  *
  * payload.enc  --decrypt-->  payload.zip  contendo:
  *     glue.jar                     (classes do jogo, em dex)
@@ -34,23 +34,24 @@ import dalvik.system.DexClassLoader;
  *     libdoomgeneric-armeabi-v7a.so
  *     libdoomgeneric-x86_64.so
  *
- * FASE 3 (esta): o payload NÃO está no APK. É baixado da CDN em runtime
- * (download(PAYLOAD_URL)) — a ÚNICA mudança em relação à fase 2, que lia o
- * mesmo payload.enc de assets. O ZIP/decripta/extrai/carga seguem idênticos.
+ * FASE 3 (esta): o payload NÃO está no APK. É baixado da CDN em runtime.
+ *
+ * MANIFESTO (doom.json): em vez de rebaixar tudo quando a versão do APK muda,
+ * o app consulta um manifesto na CDN que traz um sha256 por artefato. O hash
+ * do arquivo em cache é a própria chave de cache: se bate com o manifesto, o
+ * arquivo está atual e nada é baixado; se não bate (ou sumiu), baixa SÓ aquele
+ * artefato. Resultado: trocar só o WAD não rebaixa o motor, e vice-versa.
+ * O hash também serve de verificação de integridade do que veio da CDN.
  *
  * Chave/IV abaixo são só ofuscação de demo — não é segurança de verdade,
  * e esse é justamente o ponto: o APK passou limpo na assinatura.
  */
 public final class PayloadLoader {
 
-    // CDN (S3 privado + CloudFront). A URL do payload vem do BuildConfig porque
-    // muda por variante: cdn30/cdn26 baixam payload.enc (glue + .so por ABI); a
-    // variante "embed" baixa payload-glue.enc (so o glue) e usa a .so que ja vem
-    // DENTRO do APK (BuildConfig.EMBEDDED_SO). Isso existe por causa de POS
-    // endurecido (Positivo): ele bloqueia carregar .so externa, mas nao o dex.
-    // O WAD (dados do jogo) também vem da CDN — o APK não leva assets.
-    private static final String WAD_URL =
-            "https://cdn.brunojet.com.br/doom/doom1.wad";
+    // Manifesto: lista cada artefato (url + sha256 + size). Baixado sempre
+    // (é minúsculo); decide o que realmente precisa descer.
+    private static final String MANIFEST_URL =
+            "https://cdn.brunojet.com.br/doom/doom.json";
 
     /** Feedback de progresso p/ a UI (fases e bytes baixados). */
     public interface Progress {
@@ -66,52 +67,37 @@ public final class PayloadLoader {
     private PayloadLoader() {}
 
     public static GamePayload load(Context ctx, Progress p) throws Exception {
-        // Cache por VERSÃO do APK: só rebaixa quando a versão muda (ex.: novo
-        // release aponta p/ um payload novo). Enquanto a versão for a mesma,
-        // reaproveita o que já está em disco — nada de rede.
-        long version = appVersion(ctx);
-        SharedPreferences sp = ctx.getSharedPreferences("payload", Context.MODE_PRIVATE);
-        boolean sameVersion = sp.getLong("apk_version", Long.MIN_VALUE) == version;
-
         File work = new File(ctx.getCodeCacheDir(), "payload");
         deleteDir(work);
         work.mkdirs();
 
-        // 1) payload (motor + glue, ou só o glue na variante embed): baixa da
-        //    CDN, com cache por versão. O arquivo de cache segue o nome do
-        //    artefato (payload.enc / payload-glue.enc) p/ não misturar entre
-        //    variantes e p/ trocar de variante não rebaixar o que não mudou.
+        // 0) MANIFESTO: traz o sha256 esperado de cada artefato. É a fonte da
+        //    verdade — o que baixar e com que conteúdo.
+        phase(p, "Consultando manifesto…");
+        JSONObject manifest = new JSONObject(
+                new String(download(MANIFEST_URL, null), "UTF-8"));
+        JSONObject arts = manifest.getJSONObject("artifacts");
+
+        // 1) payload (motor + glue, ou só o glue na variante embed). O nome do
+        //    artefato/arquivo de cache vem do BuildConfig porque muda por
+        //    variante: cdn30/cdn26 usam payload.enc (glue + .so por ABI); embed
+        //    usa payload-glue.enc (só glue) e a .so que já vem DENTRO do APK.
         String payloadUrl = BuildConfig.PAYLOAD_URL;
         String encName = payloadUrl.substring(payloadUrl.lastIndexOf('/') + 1);
         File encCache = new File(ctx.getCacheDir(), encName);
-        byte[] enc;
-        if (sameVersion && encCache.exists() && encCache.length() > 0) {
-            phase(p, "Motor em cache (v" + version + ")");
-            enc = readFile(encCache);
-        } else {
-            phase(p, "Baixando motor da CDN…");
-            enc = download(payloadUrl, p);
-            writeAll(encCache, enc);
-        }
+        ensure(arts, encName, encCache, p, "motor");
 
-        // 2) WAD (dados): também da CDN -> filesDir/doom1.wad. O DoomView do
-        //    glue acha o WAD AQUI (guard if(!exists)) e NÃO toca em assets:
-        //    por isso o APK pode não ter assets nenhum.
+        // 2) WAD (dados do jogo) -> filesDir/doom1.wad. O DoomView do glue acha
+        //    o WAD AQUI e NÃO toca em assets: por isso o APK pode não ter assets.
         File wad = new File(ctx.getFilesDir(), "doom1.wad");
-        if (!(sameVersion && wad.exists() && wad.length() > 0)) {
-            phase(p, "Baixando WAD da CDN…");
-            writeAll(wad, download(WAD_URL, p));
-        }
-
-        // payload + WAD ok -> grava a versão (só agora, p/ não marcar pela metade)
-        sp.edit().putLong("apk_version", version).apply();
+        ensure(arts, "doom1.wad", wad, p, "WAD");
 
         // 3) decripta e extrai o payload
         phase(p, "Descriptografando…");
-        byte[] zip = decrypt(enc);
+        byte[] zip = decrypt(readFile(encCache));
         unzip(zip, work);
 
-        // 3) de onde vem a libdoomgeneric.so que o glue vai carregar:
+        // 4) de onde vem a libdoomgeneric.so que o glue vai carregar:
         //    - cdn30/cdn26: a .so veio NO payload; escolhe a ABI e deixa como
         //      libdoomgeneric.so no work dir, que vira o librarySearchPath.
         //    - embed: a .so já está DENTRO do APK (nativeLibraryDir), assinada;
@@ -137,7 +123,7 @@ public final class PayloadLoader {
         // resolvem (UnsatisfiedLinkError). Então o librarySearchPath do
         // DexClassLoader aponta pra .so e o próprio payload faz System.loadLibrary.
 
-        // 4) carrega o dex (glue.jar) e instancia a View por reflexão
+        // 5) carrega o dex (glue.jar) e instancia a View por reflexão
         File jar = new File(work, "glue.jar");
         // Android 10+ recusa carregar um dex GRAVÁVEL (SecurityException:
         // "Writable dex file ... is not allowed"). "Bypass" documentado e
@@ -155,6 +141,33 @@ public final class PayloadLoader {
     }
 
     // ---------------- helpers ----------------
+
+    /**
+     * Garante que {@code dest} tenha o conteúdo que o manifesto manda para
+     * {@code name}. O hash do arquivo em cache é a chave: se bate com o
+     * manifesto, não baixa nada; senão baixa só esse artefato, confere o
+     * sha256 do que veio (integridade) e grava.
+     */
+    private static void ensure(JSONObject arts, String name, File dest,
+                               Progress p, String label) throws Exception {
+        JSONObject a = arts.getJSONObject(name);
+        String want = a.getString("sha256");
+        String url = a.getString("url");
+
+        if (dest.exists() && dest.length() > 0 && want.equalsIgnoreCase(sha256(dest))) {
+            phase(p, label + " em cache (inalterado)");
+            return;
+        }
+
+        phase(p, "Baixando " + label + " da CDN…");
+        byte[] data = download(url, p);
+        String got = sha256(data);
+        if (!want.equalsIgnoreCase(got)) {
+            throw new IOException("Hash do " + label + " não confere — esperado "
+                    + want + ", veio " + got);
+        }
+        writeAll(dest, data);
+    }
 
     private static byte[] decrypt(byte[] in) throws Exception {
         Cipher c = Cipher.getInstance("AES/CBC/PKCS5Padding");
@@ -198,13 +211,33 @@ public final class PayloadLoader {
         if (p != null) p.onPhase(msg);
     }
 
-    private static long appVersion(Context ctx) {
-        try {
-            PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-            return Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
-        } catch (PackageManager.NameNotFoundException e) {
-            return -1L;
+    private static String sha256(File f) throws IOException {
+        try (InputStream in = new FileInputStream(f)) {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+            return hexOf(md.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
         }
+    }
+
+    private static String sha256(byte[] data) throws IOException {
+        try {
+            return hexOf(MessageDigest.getInstance("SHA-256").digest(data));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private static String hexOf(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (byte x : b) {
+            sb.append(Character.forDigit((x >> 4) & 0xf, 16));
+            sb.append(Character.forDigit(x & 0xf, 16));
+        }
+        return sb.toString();
     }
 
     private static byte[] readFile(File f) throws IOException {
