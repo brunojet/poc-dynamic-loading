@@ -52,6 +52,22 @@ static void *game_thread(void *arg)
         // Mark the cwd "portable" so config is written here, not in a HOME dir.
         FILE *f = fopen("user_profiles_disabled", "w");
         if (f) fclose(f);
+
+        // Audio ainda nao implementado: forcamos "sem placa de som" via cfg.
+        // Sem isso, FXDevice=0 (auto) e os voices do driver nosound nunca
+        // "terminam", travando os loops while(issoundplaying(...)){handleevents();}
+        // do engine (ex.: newgame espera o som da dificuldade acabar).
+        // Com FXDevice/MusicDevice = -1, sound() vira no-op e issoundplaying()==0.
+        FILE *cfg = fopen("duke3d.cfg", "w");
+        if (cfg) {
+            fputs("[Sound Setup]\n"
+                  "FXDevice = -1\n"
+                  "MusicDevice = -1\n"
+                  "SoundToggle = 0\n"
+                  "MusicToggle = 0\n",
+                  cfg);
+            fclose(cfg);
+        }
     }
 
     static char a0[] = "duke3d";

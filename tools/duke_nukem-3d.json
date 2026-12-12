@@ -6,20 +6,8 @@
   "data": "DUKE3D.GRP",
   "payload": { "full": "duke-payload.enc", "glue": "duke-payload-glue.enc" },
   "artifacts": {
-    "duke-payload.enc": {
-      "url": "https://cdn.brunojet.com.br/duke/duke-payload.enc",
-      "sha256": "ca188158bd4f93f3c8579a24b400e6db37f29bcf9193e1726c803b8210b44772",
-      "size": 1543664
-    },
-    "duke-payload-glue.enc": {
-      "url": "https://cdn.brunojet.com.br/duke/duke-payload-glue.enc",
-      "sha256": "c8bdb3a896bcedf720d452eef22855142e12ac810c7143447a5a2df2c4e83b9f",
-      "size": 6320
-    },
-    "DUKE3D.GRP": {
-      "url": "https://cdn.brunojet.com.br/duke/DUKE3D.GRP",
-      "sha256": "f943d0c2e2a0803a644a2107c81ea897dec87596d9dd1a6a432131ad6f5818d6",
-      "size": 11035779
-    }
+    "duke-payload.enc": { "url": "https://cdn.brunojet.com.br/duke/duke-payload.enc", "sha256": "02ecb6ec708f607ee0d19370f467e611ebba46dd4a9d0bea2a0eabafca4c7069", "size": 1544928 },
+    "duke-payload-glue.enc": { "url": "https://cdn.brunojet.com.br/duke/duke-payload-glue.enc", "sha256": "f5f272b8807c80953be70f612ce5467af6562a501a179f72078f623b8631f306", "size": 6944 },
+    "DUKE3D.GRP": { "url": "https://cdn.brunojet.com.br/duke/DUKE3D.GRP", "sha256": "f943d0c2e2a0803a644a2107c81ea897dec87596d9dd1a6a432131ad6f5818d6", "size": 11035779 }
   }
 }

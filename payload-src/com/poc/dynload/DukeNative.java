@@ -22,6 +22,11 @@ final class DukeNative {
     static final int SC_ESC   = 0x01, SC_ENTER = 0x1c, SC_SPACE = 0x39;
     static final int SC_CTRL  = 0x1d, SC_A     = 0x1e, SC_SHIFT = 0x2a;
     static final int SC_UP    = 0xc8, SC_DOWN  = 0xd0, SC_LEFT  = 0xcb, SC_RIGHT = 0xcd;
+    // Mapeamento clássico (keydefaults[] CONFIG_DEFAULTS_CLASSIC):
+    //   Move_Forward=Up  Move_Backward=Down  Turn_Left=Left  Turn_Right=Right
+    //   Strafe_Left=","  Strafe_Right="."    Aim_Up=Home     Aim_Down=End
+    static final int SC_STRAFE_L = 0x33, SC_STRAFE_R = 0x34; // vírgula / ponto
+    static final int SC_AIM_UP   = 0xc7, SC_AIM_DN   = 0xcf; // Home / End
 
     /** Define a resolução interna desejada (chamar ANTES de nativeStart). */
     static native void nativeSetRenderSize(int w, int h);

@@ -123,20 +123,30 @@ public class DukeView extends SurfaceView
     }
 
     // ===================== CONTROLES =====================
+    // Esquema clássico de dois direcionais (como no joystick/mouse do Duke):
+    //   DIRECIONAL ESQUERDO -> mover/deslizar: cima/baixo = frente/ré,
+    //                          esquerda/direita = strafe (deslizar p/ os lados)
+    //   DIRECIONAL DIREITO  -> olhar/virar: esquerda/direita = virar,
+    //                          cima/baixo = mirar p/ cima/baixo
+    // Nos menus: o vertical do esquerdo (↑/↓) e o horizontal do direito (←/→)
+    // já são as setas de navegação; OK/ESC confirmam/voltam.
     private final Paint cp = new Paint();
     private final int[] pointerFace = new int[16];
     private final int[] pointerMenu = new int[16];
 
-    // joystick
+    private static final float DEADZONE = 0.30f;
+
+    // direcional esquerdo (mover/strafe)
     private float jcx, jcy, jbr, jtr, jdx, jdy;
     private int joyId = -1;
     private RadialGradient jBaseShader;
-    private static final float DEADZONE = 0.30f;
+    // direcional direito (olhar/virar+mirar)
+    private float rcx, rcy, rbr, rdx, rdy;
+    private int rjoyId = -1;
+    private RadialGradient rBaseShader;
 
-    // 4 botões (direita): FIRE / USE / PULA / CORRE  (todos "hold")
-    private float diamCx, diamCy;
-    private final float[] fbx = new float[4], fby = new float[4];
-    private float fbr;
+    // botões: FIRE / USE / PULA / CORRE
+    private final float[] fbx = new float[4], fby = new float[4], fbrad = new float[4];
     private final int[] fbKey = { DukeNative.SC_CTRL, DukeNative.SC_SPACE,
                                   DukeNative.SC_A,    DukeNative.SC_SHIFT };
     private final String[] fbLabel = { "FIRE", "USE", "PULA", "CORRE" };
@@ -171,26 +181,31 @@ public class DukeView extends SurfaceView
         r = (int) (r * (1 - f)); g = (int) (g * (1 - f)); b = (int) (b * (1 - f));
         return 0xFF000000 | (r << 16) | (g << 8) | b;
     }
+    private static RadialGradient stickShader(float cx, float cy, float br) {
+        return new RadialGradient(cx, cy, br,
+                new int[]{ 0x33000000, 0x18000000, 0x3C000000 },
+                new float[]{ 0f, 0.72f, 1f }, Shader.TileMode.CLAMP);
+    }
 
     private void layoutControls(int w, int h) {
         float u = Math.min(w, h) / 8f;
 
-        jbr = u * 1.7f; jtr = u * 0.82f;
-        jcx = jbr + u * 0.5f; jcy = h - jbr - u * 0.5f; jdx = jdy = 0;
-        jBaseShader = new RadialGradient(jcx, jcy, jbr,
-                new int[]{ 0x33000000, 0x18000000, 0x3C000000 },
-                new float[]{ 0f, 0.72f, 1f }, Shader.TileMode.CLAMP);
+        // dois direcionais simétricos, nos cantos de baixo
+        jbr = u * 1.45f; jtr = u * 0.72f;
+        jcx = jbr + u * 0.5f;      jcy = h - jbr - u * 0.5f; jdx = jdy = 0;
+        rbr = jbr;
+        rcx = w - jbr - u * 0.5f;  rcy = h - jbr - u * 0.5f; rdx = rdy = 0;
+        jBaseShader = stickShader(jcx, jcy, jbr);
+        rBaseShader = stickShader(rcx, rcy, rbr);
 
-        fbr = u * 0.82f;
-        float cx = w - (fbr + u * 1.5f), cy = h - (fbr + u * 1.5f);
-        diamCx = cx; diamCy = cy;
-        float d = fbr * 1.78f;
-        fbx[0] = cx;     fby[0] = cy + d;   // FIRE
-        fbx[1] = cx + d; fby[1] = cy;       // USE
-        fbx[2] = cx;     fby[2] = cy - d;   // PULA
-        fbx[3] = cx - d; fby[3] = cy;       // CORRE
+        // botões no centro: FIRE/USE embaixo, PULA/CORRE em cima (longe dos sticks)
+        float big = u * 0.80f, sm = u * 0.64f, cxm = w * 0.5f;
+        fbx[0] = cxm - u * 1.05f; fby[0] = h - big - u * 0.35f; fbrad[0] = big; // FIRE
+        fbx[1] = cxm + u * 1.05f; fby[1] = h - big - u * 0.35f; fbrad[1] = big; // USE
+        fbx[2] = cxm - u * 1.05f; fby[2] = sm + u * 0.35f;      fbrad[2] = sm;  // PULA
+        fbx[3] = cxm + u * 1.05f; fby[3] = sm + u * 0.35f;      fbrad[3] = sm;  // CORRE
         for (int i = 0; i < 4; i++) {
-            fbShader[i] = new RadialGradient(fbx[i], fby[i] - fbr * 0.35f, fbr,
+            fbShader[i] = new RadialGradient(fbx[i], fby[i] - fbrad[i] * 0.35f, fbrad[i],
                     new int[]{ lighten(fbBase[i], 0.38f), fbBase[i], darken(fbBase[i], 0.30f) },
                     new float[]{ 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
         }
@@ -202,29 +217,35 @@ public class DukeView extends SurfaceView
         cp.setTextSize(u * 0.3f);
     }
 
-    private void drawControls(Canvas cv) {
-        // joystick
-        cp.setStyle(Paint.Style.FILL); cp.setShader(jBaseShader);
-        cv.drawCircle(jcx, jcy, jbr, cp); cp.setShader(null);
-        cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(3f, jbr * 0.05f));
-        cp.setColor(joyId >= 0 ? 0x99FFFFFF : 0x44FFFFFF);
-        cv.drawCircle(jcx, jcy, jbr, cp);
-        float tx = jcx + jdx, ty = jcy + jdy;
+    private void drawStick(Canvas cv, float cx, float cy, float br, float tr,
+                           float dx, float dy, boolean active, RadialGradient base) {
+        cp.setStyle(Paint.Style.FILL); cp.setShader(base);
+        cv.drawCircle(cx, cy, br, cp); cp.setShader(null);
+        cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(3f, br * 0.05f));
+        cp.setColor(active ? 0x99FFFFFF : 0x44FFFFFF);
+        cv.drawCircle(cx, cy, br, cp);
+        float tx = cx + dx, ty = cy + dy;
         cp.setStyle(Paint.Style.FILL);
-        cp.setColor(0x44000000); cv.drawCircle(tx, ty + jtr * 0.12f, jtr, cp);
-        cp.setColor(joyId >= 0 ? 0xFFF2F2F6 : 0xFFDDDDE4); cv.drawCircle(tx, ty, jtr, cp);
-        cp.setColor(0x55FFFFFF); cv.drawCircle(tx, ty - jtr * 0.33f, jtr * 0.44f, cp);
-        cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(2f, jtr * 0.05f));
-        cp.setColor(0x33000000); cv.drawCircle(tx, ty, jtr, cp);
+        cp.setColor(0x44000000); cv.drawCircle(tx, ty + tr * 0.12f, tr, cp);
+        cp.setColor(active ? 0xFFF2F2F6 : 0xFFDDDDE4); cv.drawCircle(tx, ty, tr, cp);
+        cp.setColor(0x55FFFFFF); cv.drawCircle(tx, ty - tr * 0.33f, tr * 0.44f, cp);
+        cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(2f, tr * 0.05f));
+        cp.setColor(0x33000000); cv.drawCircle(tx, ty, tr, cp);
+    }
+
+    private void drawControls(Canvas cv) {
+        drawStick(cv, jcx, jcy, jbr, jtr, jdx, jdy, joyId  >= 0, jBaseShader);
+        drawStick(cv, rcx, rcy, rbr, jtr, rdx, rdy, rjoyId >= 0, rBaseShader);
 
         // 4 botões
         for (int i = 0; i < 4; i++) {
-            float r = fbPressed[i] ? fbr * 0.93f : fbr;
+            float br = fbrad[i];
+            float r = fbPressed[i] ? br * 0.93f : br;
             cp.setStyle(Paint.Style.FILL);
-            cp.setColor(0x55000000); cv.drawCircle(fbx[i], fby[i] + fbr * 0.11f, r, cp);
+            cp.setColor(0x55000000); cv.drawCircle(fbx[i], fby[i] + br * 0.11f, r, cp);
             cp.setShader(fbShader[i]); cv.drawCircle(fbx[i], fby[i], r, cp); cp.setShader(null);
             if (fbPressed[i]) { cp.setColor(0x33FFFFFF); cv.drawCircle(fbx[i], fby[i], r, cp); }
-            cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(2f, fbr * 0.045f));
+            cp.setStyle(Paint.Style.STROKE); cp.setStrokeWidth(Math.max(2f, br * 0.045f));
             cp.setColor(0x66000000); cv.drawCircle(fbx[i], fby[i], r, cp);
             cp.setStyle(Paint.Style.FILL); cp.setColor(0x3CFFFFFF);
             cv.drawCircle(fbx[i], fby[i] - r * 0.32f, r * 0.44f, cp);
@@ -257,37 +278,59 @@ public class DukeView extends SurfaceView
         }
         return -1;
     }
-    private boolean inJoystick(float x, float y) {
-        float dx = x - jcx, dy = y - jcy;
-        return dx * dx + dy * dy <= (jbr * 1.35f) * (jbr * 1.35f);
+    private static boolean inStick(float x, float y, float cx, float cy, float br) {
+        float dx = x - cx, dy = y - cy;
+        return dx * dx + dy * dy <= (br * 1.35f) * (br * 1.35f);
     }
     private int faceIndexAt(float x, float y) {
         for (int i = 0; i < 4; i++) {
             float dx = x - fbx[i], dy = y - fby[i];
-            if (dx * dx + dy * dy <= fbr * fbr) return i;
+            if (dx * dx + dy * dy <= fbrad[i] * fbrad[i]) return i;
         }
         return -1;
     }
 
-    private void updateJoystick(float x, float y) {
+    private void updateLeft(float x, float y) {
         float dx = x - jcx, dy = y - jcy;
         float len = (float) Math.hypot(dx, dy);
         if (len > jbr) { dx = dx / len * jbr; dy = dy / len * jbr; }
         jdx = dx; jdy = dy;
         float nx = dx / jbr, ny = dy / jbr;
-        setTouchDir(ny < -DEADZONE, ny > DEADZONE, nx < -DEADZONE, nx > DEADZONE);
+        setTouchMove(ny < -DEADZONE, ny > DEADZONE, nx < -DEADZONE, nx > DEADZONE);
+    }
+    private void updateRight(float x, float y) {
+        float dx = x - rcx, dy = y - rcy;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > rbr) { dx = dx / len * rbr; dy = dy / len * rbr; }
+        rdx = dx; rdy = dy;
+        float nx = dx / rbr, ny = dy / rbr;
+        setTouchLook(ny < -DEADZONE, ny > DEADZONE, nx < -DEADZONE, nx > DEADZONE);
     }
 
-    private boolean tUp, tDown, tLeft, tRight, gUp, gDown, gLeft, gRight;
-    private boolean curUp, curDown, curLeft, curRight;
-    private void setTouchDir(boolean u, boolean d, boolean l, boolean r) { tUp=u;tDown=d;tLeft=l;tRight=r; applyDir(); }
-    private void setPadDir(boolean u, boolean d, boolean l, boolean r)   { gUp=u;gDown=d;gLeft=l;gRight=r; applyDir(); }
-    private void applyDir() {
-        boolean u = tUp||gUp, d = tDown||gDown, l = tLeft||gLeft, r = tRight||gRight;
-        if (u != curUp)    { key(u, DukeNative.SC_UP);    curUp = u; }
-        if (d != curDown)  { key(d, DukeNative.SC_DOWN);  curDown = d; }
-        if (l != curLeft)  { key(l, DukeNative.SC_LEFT);  curLeft = l; }
-        if (r != curRight) { key(r, DukeNative.SC_RIGHT); curRight = r; }
+    // --- mover/strafe (esquerdo) ---
+    private boolean tFwd, tBack, tStrL, tStrR, gFwd, gBack, gStrL, gStrR;
+    private boolean curFwd, curBack, curStrL, curStrR;
+    private void setTouchMove(boolean u, boolean d, boolean l, boolean r) { tFwd=u;tBack=d;tStrL=l;tStrR=r; applyMove(); }
+    private void setPadMove(boolean u, boolean d, boolean l, boolean r)   { gFwd=u;gBack=d;gStrL=l;gStrR=r; applyMove(); }
+    private void applyMove() {
+        boolean u = tFwd||gFwd, d = tBack||gBack, l = tStrL||gStrL, r = tStrR||gStrR;
+        if (u != curFwd)  { key(u, DukeNative.SC_UP);       curFwd  = u; }
+        if (d != curBack) { key(d, DukeNative.SC_DOWN);     curBack = d; }
+        if (l != curStrL) { key(l, DukeNative.SC_STRAFE_L); curStrL = l; }
+        if (r != curStrR) { key(r, DukeNative.SC_STRAFE_R); curStrR = r; }
+    }
+
+    // --- olhar/virar+mirar (direito) ---
+    private boolean tAimU, tAimD, tTurnL, tTurnR, gAimU, gAimD, gTurnL, gTurnR;
+    private boolean curAimU, curAimD, curTurnL, curTurnR;
+    private void setTouchLook(boolean u, boolean d, boolean l, boolean r) { tAimU=u;tAimD=d;tTurnL=l;tTurnR=r; applyLook(); }
+    private void setPadLook(boolean u, boolean d, boolean l, boolean r)   { gAimU=u;gAimD=d;gTurnL=l;gTurnR=r; applyLook(); }
+    private void applyLook() {
+        boolean u = tAimU||gAimU, d = tAimD||gAimD, l = tTurnL||gTurnL, r = tTurnR||gTurnR;
+        if (u != curAimU)  { key(u, DukeNative.SC_AIM_UP); curAimU  = u; }
+        if (d != curAimD)  { key(d, DukeNative.SC_AIM_DN); curAimD  = d; }
+        if (l != curTurnL) { key(l, DukeNative.SC_LEFT);   curTurnL = l; }
+        if (r != curTurnR) { key(r, DukeNative.SC_RIGHT);  curTurnR = r; }
     }
 
     // ===================== TOQUE =====================
@@ -297,7 +340,8 @@ public class DukeView extends SurfaceView
             case MotionEvent.ACTION_POINTER_DOWN: {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
                 float x = e.getX(i), y = e.getY(i);
-                if (joyId == -1 && inJoystick(x, y)) { joyId = id; updateJoystick(x, y); }
+                if (joyId == -1 && inStick(x, y, jcx, jcy, jbr)) { joyId = id; updateLeft(x, y); }
+                else if (rjoyId == -1 && inStick(x, y, rcx, rcy, rbr)) { rjoyId = id; updateRight(x, y); }
                 else if (id < pointerFace.length) {
                     int mi = menuIndexAt(x, y);
                     if (mi >= 0) { pointerMenu[id] = mi; mbPressed[mi] = true; key(true, mbKey[mi]); }
@@ -310,13 +354,17 @@ public class DukeView extends SurfaceView
                 break;
             }
             case MotionEvent.ACTION_MOVE:
-                for (int i = 0; i < e.getPointerCount(); i++)
-                    if (e.getPointerId(i) == joyId) updateJoystick(e.getX(i), e.getY(i));
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int id = e.getPointerId(i);
+                    if (id == joyId)  updateLeft(e.getX(i), e.getY(i));
+                    if (id == rjoyId) updateRight(e.getX(i), e.getY(i));
+                }
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 int i = e.getActionIndex(), id = e.getPointerId(i);
-                if (id == joyId) { joyId = -1; jdx = jdy = 0; setTouchDir(false,false,false,false); }
+                if (id == joyId) { joyId = -1; jdx = jdy = 0; setTouchMove(false,false,false,false); }
+                else if (id == rjoyId) { rjoyId = -1; rdx = rdy = 0; setTouchLook(false,false,false,false); }
                 else if (id < pointerFace.length) {
                     int mi = pointerMenu[id];
                     if (mi >= 0) { mbPressed[mi] = false; key(false, mbKey[mi]); pointerMenu[id] = -1; }
@@ -326,7 +374,8 @@ public class DukeView extends SurfaceView
                 break;
             }
             case MotionEvent.ACTION_CANCEL: {
-                joyId = -1; jdx = jdy = 0; setTouchDir(false,false,false,false);
+                joyId = -1; jdx = jdy = 0; setTouchMove(false,false,false,false);
+                rjoyId = -1; rdx = rdy = 0; setTouchLook(false,false,false,false);
                 for (int id = 0; id < pointerFace.length; id++) {
                     int fi = pointerFace[id];
                     if (fi >= 0) key(false, fbKey[fi]);
@@ -355,6 +404,7 @@ public class DukeView extends SurfaceView
             case KeyEvent.KEYCODE_BUTTON_START: return DukeNative.SC_ESC;
             case KeyEvent.KEYCODE_BUTTON_SELECT:
             case KeyEvent.KEYCODE_BACK: return DukeNative.SC_ENTER;
+            // D-pad = navegação de menu / virar + andar
             case KeyEvent.KEYCODE_DPAD_UP: return DukeNative.SC_UP;
             case KeyEvent.KEYCODE_DPAD_DOWN: return DukeNative.SC_DOWN;
             case KeyEvent.KEYCODE_DPAD_LEFT: return DukeNative.SC_LEFT;
@@ -380,11 +430,15 @@ public class DukeView extends SurfaceView
     private boolean padFire, padUse;
     @Override public boolean onGenericMotionEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_MOVE && isGamepad(e.getSource())) {
-            float x = axis(e, MotionEvent.AXIS_X), y = axis(e, MotionEvent.AXIS_Y);
+            // analógico esquerdo -> mover/strafe
+            float lx = axis(e, MotionEvent.AXIS_X), ly = axis(e, MotionEvent.AXIS_Y);
             float hx = e.getAxisValue(MotionEvent.AXIS_HAT_X), hy = e.getAxisValue(MotionEvent.AXIS_HAT_Y);
-            if (x == 0) x = hx; if (y == 0) y = hy;
-            float rz = axis(e, MotionEvent.AXIS_Z); if (rz != 0) x = rz;
-            setPadDir(y < -DEADZONE, y > DEADZONE, x < -DEADZONE, x > DEADZONE);
+            if (lx == 0) lx = hx; if (ly == 0) ly = hy;
+            setPadMove(ly < -DEADZONE, ly > DEADZONE, lx < -DEADZONE, lx > DEADZONE);
+            // analógico direito -> olhar/virar+mirar (Z=horizontal, RZ=vertical)
+            float rx = axis(e, MotionEvent.AXIS_Z), ry = axis(e, MotionEvent.AXIS_RZ);
+            setPadLook(ry < -DEADZONE, ry > DEADZONE, rx < -DEADZONE, rx > DEADZONE);
+            // gatilhos: direito = atirar, esquerdo = usar
             float rt = Math.max(e.getAxisValue(MotionEvent.AXIS_RTRIGGER), e.getAxisValue(MotionEvent.AXIS_GAS));
             boolean fire = rt > 0.5f;
             if (fire != padFire) { key(fire, DukeNative.SC_CTRL); padFire = fire; }

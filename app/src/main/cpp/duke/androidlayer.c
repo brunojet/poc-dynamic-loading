@@ -49,6 +49,12 @@ static inevent_t in_ring[INRING];
 static volatile int in_head = 0, in_tail = 0;
 static pthread_mutex_t in_mx = PTHREAD_MUTEX_INITIALIZER;
 
+// Minimum-hold: keep a pressed key in keystatus[] for at least this many
+// handleevents() passes so a fast tap survives the game's per-frame poll.
+#define MIN_HOLD_FRAMES 3
+static int  g_holdframes[256];
+static char g_pendingup[256];
+
 void android_push_input(int scan, int down, int ascii)
 {
     pthread_mutex_lock(&in_mx);
@@ -306,19 +312,44 @@ int handleevents(void)
             }
             if (code == OSD_CaptureKey(-1)) { OSD_ShowDisplay(-1); continue; }
             if (OSD_HandleKey(code, 1) == 0) continue;
-            if (!keystatus[code]) keystatus[code] = 1;
-            keyfifo[keyfifoend] = code;
-            keyfifo[(keyfifoend + 1) & (KEYFIFOSIZ - 1)] = 1;
-            keyfifoend = (keyfifoend + 2) & (KEYFIFOSIZ - 1);
+            if (!keystatus[code]) {
+                keystatus[code] = 1;
+                keyfifo[keyfifoend] = code;
+                keyfifo[(keyfifoend + 1) & (KEYFIFOSIZ - 1)] = 1;
+                keyfifoend = (keyfifoend + 2) & (KEYFIFOSIZ - 1);
+            }
+            /* Guarantee the press stays visible to the game's per-frame
+             * keystatus poll even for a very fast tap whose down+up both
+             * arrive in the same drain pass. Hold for MIN_HOLD_FRAMES
+             * handleevents() calls, then honor a deferred release. */
+            g_holdframes[code] = MIN_HOLD_FRAMES;
+            g_pendingup[code] = 0;
         } else {
             if (OSD_HandleKey(code, 0) == 0) continue;
-            keystatus[code] = 0;
-            keyfifo[keyfifoend] = code;
-            keyfifo[(keyfifoend + 1) & (KEYFIFOSIZ - 1)] = 0;
-            keyfifoend = (keyfifoend + 2) & (KEYFIFOSIZ - 1);
+            if (g_holdframes[code] > 0) {
+                g_pendingup[code] = 1;      /* defer until min-hold expires */
+            } else {
+                keystatus[code] = 0;
+                keyfifo[keyfifoend] = code;
+                keyfifo[(keyfifoend + 1) & (KEYFIFOSIZ - 1)] = 0;
+                keyfifoend = (keyfifoend + 2) & (KEYFIFOSIZ - 1);
+            }
         }
     }
     pthread_mutex_unlock(&in_mx);
+
+    /* Age out minimum-hold timers and apply any deferred releases. */
+    for (int c = 0; c < 256; c++) {
+        if (g_holdframes[c] > 0) {
+            if (--g_holdframes[c] == 0 && g_pendingup[c]) {
+                g_pendingup[c] = 0;
+                keystatus[c] = 0;
+                keyfifo[keyfifoend] = c;
+                keyfifo[(keyfifoend + 1) & (KEYFIFOSIZ - 1)] = 0;
+                keyfifoend = (keyfifoend + 2) & (KEYFIFOSIZ - 1);
+            }
+        }
+    }
 
     sampletimer();
     return 0;
